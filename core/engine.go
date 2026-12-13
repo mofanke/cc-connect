@@ -11490,6 +11490,7 @@ func (e *Engine) renderMenuCard(activeGroup string) *Card {
 			DefaultBtn("/current", "nav:/current"),
 			DefaultBtn("/dir", "nav:/dir"),
 			DefaultBtn("/bind", "cmd:/bind"),
+			DefaultBtn("/steer", "cmd:/steer"),
 		).Note(e.i18n.T(MsgMenuSteerHint))
 	case "agent":
 		b.Divider().Buttons(
