@@ -10747,33 +10747,17 @@ func formatUsageBlocks(report *UsageReport, lang Language) string {
 	return "\n\n" + strings.Join(sections, "\n\n")
 }
 
-// accountDisplay shows the account identity. Grouped reports (Antigravity)
-// omit it: quota replies can be posted to shared chats, and messaging
-// platforms may reject email addresses.
+// accountDisplay deliberately excludes personal identifiers (such as email
+// addresses): quota replies can be posted to shared chats, and enterprise
+// Feishu DLP rejects messages containing EMAIL_ADDRESS (code 230028).
 func accountDisplay(report *UsageReport) string {
-	if report.Grouped {
-		if report.Plan != "" {
-			return report.Plan
-		}
-		if report.Provider != "" {
-			return report.Provider
-		}
-		return "-"
-	}
-	var base string
-	if report.Email != "" {
-		base = report.Email
-	} else if report.AccountID != "" {
-		base = report.AccountID
-	} else if report.UserID != "" {
-		base = report.UserID
-	} else {
-		base = "-"
-	}
 	if report.Plan != "" {
-		return fmt.Sprintf("%s (%s)", base, report.Plan)
+		return report.Plan
 	}
-	return base
+	if report.Provider != "" {
+		return report.Provider
+	}
+	return "-"
 }
 
 func selectUsageWindows(report *UsageReport) (*UsageWindow, *UsageWindow) {
