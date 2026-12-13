@@ -168,6 +168,7 @@ type Platform struct {
 	respondToAtEveryoneAndHere bool
 	shareSessionInChannel      bool
 	threadIsolation            bool
+	threadReplyAll             bool
 	groupChatHistoryShare      bool
 	// soloChatReplyAll admits group messages without @bot when the chat has
 	// exactly one human member and one bot (this one): there is nobody else
@@ -510,6 +511,10 @@ func newPlatform(name, domain string, opts map[string]any) (core.Platform, error
 	respondToAtEveryoneAndHere, _ := opts["respond_to_at_everyone_and_here"].(bool)
 	shareSessionInChannel, _ := opts["share_session_in_channel"].(bool)
 	threadIsolation, _ := opts["thread_isolation"].(bool)
+	threadReplyAll, _ := opts["thread_reply_all"].(bool)
+	if threadReplyAll && !threadIsolation {
+		slog.Warn(name + ": thread_reply_all only applies with thread_isolation = true; ignoring")
+	}
 	groupChatHistoryShare, _ := opts["group_chat_history_share"].(bool)
 	soloChatReplyAll, _ := opts["solo_chat_reply_all"].(bool)
 	resolveMentionsOpt, _ := opts["resolve_mentions"].(bool)
@@ -683,6 +688,7 @@ func newPlatform(name, domain string, opts map[string]any) (core.Platform, error
 		respondToAtEveryoneAndHere: respondToAtEveryoneAndHere,
 		shareSessionInChannel:      shareSessionInChannel,
 		threadIsolation:            threadIsolation,
+		threadReplyAll:             threadReplyAll,
 		groupChatHistoryShare:      groupChatHistoryShare,
 		soloChatReplyAll:           soloChatReplyAll,
 		resolveMentions:            resolveMentionsOpt,
@@ -2131,6 +2137,7 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 		"group_reply_all", groupReplyAllForChat,
 		"group_reply_all_chats", len(p.groupReplyAllChats),
 		"thread_isolation", p.threadIsolation,
+		"thread_reply_all", p.threadReplyAll,
 	)
 
 	// Pre-compute sessionKey so the @bot filter below can consult the active
@@ -2147,15 +2154,25 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 	legacyThreadAttachment := chatType == "group" && !groupReplyAllForChat && filterActive &&
 		!botMentioned && !atEveryone && p.threadIsolation && isAttachmentMsgType(msgType) &&
 		p.isActiveThreadSession(sessionKey)
+	// When thread_reply_all is enabled alongside thread_isolation, once THIS bot
+	// has been engaged in a thread via @bot, subsequent unmentioned human
+	// messages in that same thread are routed to this bot without requiring
+	// another @mention. Messages that explicitly @mention someone else or come
+	// from another bot (senderType == "app") are excluded so multi-bot groups
+	// never cross-talk or loop.
+	activeThreadFollowUp := chatType == "group" && !groupReplyAllForChat && filterActive &&
+		botOpenID != "" && !botMentioned && !atEveryone && len(msg.Mentions) == 0 &&
+		senderType != "app" && p.threadIsolation && p.threadReplyAll &&
+		p.isActiveThreadSession(sessionKey)
 	// In a chat of one person and this bot every message is addressed to the
 	// bot, so it needs no @ -- unless it @-mentions somebody else, which says
 	// it is meant for them. Only asked when the mention filter would
 	// otherwise drop the message, and never while the filter is degraded.
 	soloChat := chatType == "group" && p.soloChatReplyAll && !groupReplyAllForChat && botOpenID != "" &&
-		!botMentioned && !atEveryone && len(msg.Mentions) == 0 && !legacyThreadAttachment &&
+		!botMentioned && !atEveryone && len(msg.Mentions) == 0 && !legacyThreadAttachment && !activeThreadFollowUp &&
 		(!holdScoped || !canStageAttachment(msgType)) &&
 		core.AllowList(p.allowFrom, userID) && core.AllowList(p.allowChat, chatID) && p.isSoloChat(chatID)
-	triggered := botMentioned || atEveryone || soloChat
+	triggered := botMentioned || atEveryone || soloChat || activeThreadFollowUp
 
 	// When group_reply_all is enabled, optionally let another bot own messages
 	// that explicitly mention someone else. An empty botOpenID is deliberately
@@ -2228,6 +2245,9 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 				slog.Debug(p.tag()+": passing attachment through active thread without mention",
 					"chat_id", chatID, "session_key", sessionKey, "msg_type", msgType, "message_id", messageID,
 					"staged", stageAttachmentOnly)
+			case activeThreadFollowUp:
+				slog.Debug(p.tag()+": admitting follow-up in active thread without mention",
+					"chat_id", chatID, "session_key", sessionKey, "msg_type", msgType, "message_id", messageID)
 			case soloChat:
 				slog.Debug(p.tag()+": admitting message without mention in a one-person chat", "chat_id", chatID)
 			default:
@@ -2318,7 +2338,7 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 	if nextContent && admittedBeforeDownload {
 		staged = p.takeStagedAttachments(sessionKey, userID)
 		if stagedCandidate && len(staged) == 0 && chatType == "group" &&
-			!botMentioned && !atEveryone && !soloChat && !groupReplyAllForChat {
+			!botMentioned && !atEveryone && !soloChat && !activeThreadFollowUp && !groupReplyAllForChat {
 			// The stage expired after the group filter observed it. The
 			// unmentioned text is no longer an addressed instruction.
 			return nil
