@@ -2,6 +2,7 @@ package feishu
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -145,4 +146,24 @@ func TestThreadReplyAll_DisabledStillRequiresMention(t *testing.T) {
 	followUp := makeGroupTextEvent("oc_g1", "om_f4", "om_root2", "ou_user1", "user", "no mention", nil)
 	_ = botA.onMessage(context.Background(), followUp)
 	expectNoMessage(t, chA)
+}
+
+func TestThreadReplyAll_PersistsAcrossRestart(t *testing.T) {
+	store := filepath.Join(t.TempDir(), "cli_test.json")
+	bot1, ch1 := newThreadReplyTestPlatform("ou_bot_a", true, true)
+	bot1.activeThreadsFile = store
+
+	start := makeGroupTextEvent("oc_g1", "om_root_persist", "", "ou_user1", "user", "@_user_1 hello",
+		[]*larkim.MentionEvent{mentionOf("@_user_1", "ou_bot_a", "BotA")})
+	_ = bot1.onMessage(context.Background(), start)
+	expectMessage(t, ch1, "hello")
+
+	// Simulate restart: fresh Platform instance loading the same store.
+	bot2, ch2 := newThreadReplyTestPlatform("ou_bot_a", true, true)
+	bot2.activeThreadsFile = store
+	bot2.loadActiveThreadSessions()
+
+	followUp := makeGroupTextEvent("oc_g1", "om_f_after_restart", "om_root_persist", "ou_user1", "user", "/menu", nil)
+	_ = bot2.onMessage(context.Background(), followUp)
+	expectMessage(t, ch2, "/menu")
 }

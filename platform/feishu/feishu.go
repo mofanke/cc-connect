@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -230,6 +232,8 @@ type Platform struct {
 	// without requiring another @bot mention. Value is the last @bot time; with
 	// attachment_wait = "mention" it doubles as the activity TTL.
 	activeThreadSessions sync.Map // sessionKey -> time.Time
+	activeThreadsFile    string
+	activeThreadsSaveMu  sync.Mutex
 
 	// attachment_wait (issue #2186). In "mention" mode, unmentioned
 	// attachment-only messages in an active thread are staged per
@@ -709,6 +713,12 @@ func newPlatform(name, domain string, opts map[string]any) (core.Platform, error
 		resourceDownloadHTTP:       &http.Client{Timeout: 60 * time.Second},
 		resourceChunkSize:          resourceChunkSize,
 		resourceMaxBytes:           defaultResourceMaxBytes,
+	}
+	if threadIsolation && threadReplyAll && appID != "" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			base.activeThreadsFile = filepath.Join(home, ".cc-connect", "feishu_threads", appID+".json")
+			base.loadActiveThreadSessions()
+		}
 	}
 	if !useInteractiveCard {
 		base.self = base
@@ -4902,11 +4912,74 @@ func (p *Platform) markThreadSessionActive(sessionKey string) bool {
 	if !p.threadIsolation || !isThreadSessionKey(sessionKey) {
 		return false
 	}
-	_, loaded := p.activeThreadSessions.LoadOrStore(sessionKey, time.Now())
+	now := time.Now()
+	_, loaded := p.activeThreadSessions.LoadOrStore(sessionKey, now)
 	if loaded {
-		p.activeThreadSessions.Store(sessionKey, time.Now())
+		p.activeThreadSessions.Store(sessionKey, now)
+	}
+	if p.activeThreadsFile != "" && !loaded {
+		p.saveActiveThreadSessions()
 	}
 	return !loaded
+}
+
+const activeThreadPersistTTL = 30 * 24 * time.Hour
+
+func (p *Platform) loadActiveThreadSessions() {
+	if p.activeThreadsFile == "" {
+		return
+	}
+	data, err := os.ReadFile(p.activeThreadsFile)
+	if err != nil {
+		return
+	}
+	var saved map[string]int64
+	if err := json.Unmarshal(data, &saved); err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-activeThreadPersistTTL)
+	for key, ts := range saved {
+		if !isThreadSessionKey(key) {
+			continue
+		}
+		t := time.Unix(ts, 0)
+		if t.Before(cutoff) {
+			continue
+		}
+		p.activeThreadSessions.Store(key, t)
+	}
+}
+
+func (p *Platform) saveActiveThreadSessions() {
+	if p.activeThreadsFile == "" {
+		return
+	}
+	p.activeThreadsSaveMu.Lock()
+	defer p.activeThreadsSaveMu.Unlock()
+
+	cutoff := time.Now().Add(-activeThreadPersistTTL)
+	saved := make(map[string]int64)
+	p.activeThreadSessions.Range(func(k, v any) bool {
+		key, ok1 := k.(string)
+		t, ok2 := v.(time.Time)
+		if ok1 && ok2 && !t.IsZero() && !t.Before(cutoff) && isThreadSessionKey(key) {
+			saved[key] = t.Unix()
+		}
+		return true
+	})
+	data, err := json.Marshal(saved)
+	if err != nil {
+		return
+	}
+	dir := filepath.Dir(p.activeThreadsFile)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	tmp := p.activeThreadsFile + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, p.activeThreadsFile)
 }
 
 // claimThreadQuoteBootstrap records that the first quote bootstrap was claimed
