@@ -47,6 +47,13 @@ type acpSession struct {
 	toolInputMu   sync.Mutex
 	toolInputByID map[string]string // toolCallId -> summarized tool input
 
+	// ACP thought chunks are deltas; core.EventThinking contains a complete
+	// message. Serialize buffering and emission to preserve event order across
+	// notifications, prompt completion, and permission request goroutines.
+	eventMu         sync.Mutex
+	pendingThinking strings.Builder
+	thinkingSession string
+
 	// modesMu guards availableModes and currentMode. Both fields are
 	// populated on handshake (session/new or session/load response) and
 	// updated whenever SetLiveMode succeeds or the server announces a
@@ -460,7 +467,23 @@ func (s *acpSession) onNotification(method string, params json.RawMessage) {
 	// Debug log to capture raw session/update JSON for troubleshooting vendor compatibility
 	slog.Debug("acp: session/update", "session_id", sid, "params", string(params))
 	for _, ev := range mapSessionUpdate(sid, params) {
+		if ev.Type == core.EventThinking && isThinkingChunk(configUpdate.Update.Kind) {
+			s.eventMu.Lock()
+			s.pendingThinking.WriteString(ev.Content)
+			s.thinkingSession = ev.SessionID
+			s.eventMu.Unlock()
+			continue
+		}
 		s.emit(ev)
+	}
+}
+
+func isThinkingChunk(kind string) bool {
+	switch strings.ToLower(kind) {
+	case "reasoning_chunk", "agent_thinking_chunk", "agent_thought_chunk":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -662,6 +685,25 @@ func (s *acpSession) handlePermissionRequest(id json.RawMessage, params json.Raw
 }
 
 func (s *acpSession) emit(ev core.Event) {
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
+	if s.pendingThinking.Len() > 0 {
+		thinking := core.Event{
+			Type:      core.EventThinking,
+			Content:   s.pendingThinking.String(),
+			SessionID: s.thinkingSession,
+		}
+		s.pendingThinking.Reset()
+		s.thinkingSession = ""
+		if strings.TrimSpace(thinking.Content) != "" {
+			s.emitDirect(thinking)
+		}
+	}
+	s.emitDirect(ev)
+}
+
+// emitDirect requires eventMu to be held by the caller.
+func (s *acpSession) emitDirect(ev core.Event) {
 	if ev.SessionID == "" {
 		ev.SessionID = s.currentACPSessionID()
 	}

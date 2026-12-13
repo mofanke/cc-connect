@@ -481,6 +481,8 @@ type UsageReporter interface {
 
 // UsageReport is a provider-neutral quota snapshot returned by UsageReporter.
 type UsageReport struct {
+	// Grouped displays each independent model quota group instead of only the first bucket.
+	Grouped   bool
 	Provider  string
 	AccountID string
 	UserID    string
