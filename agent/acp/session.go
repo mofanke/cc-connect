@@ -38,6 +38,15 @@ type acpSession struct {
 
 	sendMu sync.Mutex
 
+	// ACP thought chunks are deltas; core.EventThinking carries a complete
+	// message. Buffer them and flush before the next event of any other kind
+	// so IM platforms get one thinking message, not one per token. eventMu
+	// serializes buffering and emission to preserve event order across
+	// notifications, prompt completion and permission goroutines.
+	eventMu         sync.Mutex
+	pendingThinking strings.Builder
+	thinkingSession string
+
 	permMu   sync.Mutex
 	permByID map[string]permState
 
@@ -605,8 +614,21 @@ func (s *acpSession) onNotification(method string, params json.RawMessage) {
 	s.maybeAbsorbConfigOptionUpdate(params)
 	sid := s.currentACPSessionID()
 	slog.Debug("acp: session/update", "session_id", sid, "params_bytes", len(params))
+	var kindProbe struct {
+		Update struct {
+			Kind string `json:"sessionUpdate"`
+		} `json:"update"`
+	}
+	_ = json.Unmarshal(params, &kindProbe)
 	hasVisible := false
 	for _, ev := range mapSessionUpdate(sid, params) {
+		if ev.Type == core.EventThinking && isThinkingChunk(kindProbe.Update.Kind) {
+			s.eventMu.Lock()
+			s.pendingThinking.WriteString(ev.Content)
+			s.thinkingSession = ev.SessionID
+			s.eventMu.Unlock()
+			continue
+		}
 		if ev.Type == core.EventToolResult && toolName != "" {
 			ev.ToolName = toolName
 		}
@@ -915,7 +937,35 @@ func (s *acpSession) handleElicitationRequest(id json.RawMessage, params json.Ra
 	})
 }
 
+func isThinkingChunk(kind string) bool {
+	switch strings.ToLower(kind) {
+	case "reasoning_chunk", "agent_thinking_chunk", "agent_thought_chunk":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *acpSession) emit(ev core.Event) {
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
+	if s.pendingThinking.Len() > 0 {
+		thinking := core.Event{
+			Type:      core.EventThinking,
+			Content:   s.pendingThinking.String(),
+			SessionID: s.thinkingSession,
+		}
+		s.pendingThinking.Reset()
+		s.thinkingSession = ""
+		if strings.TrimSpace(thinking.Content) != "" {
+			s.emitDirect(thinking)
+		}
+	}
+	s.emitDirect(ev)
+}
+
+// emitDirect requires eventMu to be held by the caller.
+func (s *acpSession) emitDirect(ev core.Event) {
 	if ev.SessionID == "" {
 		ev.SessionID = s.currentACPSessionID()
 	}

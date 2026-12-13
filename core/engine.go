@@ -10711,6 +10711,19 @@ func formatUsageReport(report *UsageReport, lang Language) string {
 }
 
 func formatUsageBlocks(report *UsageReport, lang Language) string {
+	if report.Grouped {
+		var groups []string
+		for _, bucket := range report.Buckets {
+			blocks := formatUsageBlocks(&UsageReport{Buckets: []UsageBucket{bucket}}, lang)
+			if blocks != "" {
+				groups = append(groups, bucket.Name+blocks)
+			}
+		}
+		if len(groups) == 0 {
+			return ""
+		}
+		return "\n\n" + strings.Join(groups, "\n\n")
+	}
 	primary, secondary := selectUsageWindows(report)
 	var sections []string
 	if primary != nil {
@@ -10725,7 +10738,19 @@ func formatUsageBlocks(report *UsageReport, lang Language) string {
 	return "\n\n" + strings.Join(sections, "\n\n")
 }
 
+// accountDisplay shows the account identity. Grouped reports (Antigravity)
+// omit it: quota replies can be posted to shared chats, and messaging
+// platforms may reject email addresses.
 func accountDisplay(report *UsageReport) string {
+	if report.Grouped {
+		if report.Plan != "" {
+			return report.Plan
+		}
+		if report.Provider != "" {
+			return report.Provider
+		}
+		return "-"
+	}
 	var base string
 	if report.Email != "" {
 		base = report.Email
