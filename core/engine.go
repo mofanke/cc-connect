@@ -8530,7 +8530,7 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 	case "steer":
 		e.cmdSteer(p, msg, args)
 	case "menu":
-		e.cmdMenu(p, msg)
+		e.cmdMenu(p, msg, args)
 	default:
 		if custom, ok := e.commands.Resolve(cmd); ok {
 			if disabledCmds[strings.ToLower(custom.Name)] {
@@ -11450,43 +11450,65 @@ func (e *Engine) cmdStart(p Platform, msg *Message) {
 	e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgWelcome), name))
 }
 
-// cmdMenu sends a quick-action interactive card mirroring the bot's three
-// command groups (Session / Agent / Tools) so group threads have one-tap
-// access to the same menu items available in P2P custom bot menus.
-func (e *Engine) cmdMenu(p Platform, msg *Message) {
+// cmdMenu sends a compact collapsible quick-action card mirroring the bot's
+// three command groups (Session / Agent / Tools). By default only the 3 top
+// buttons are shown; tapping one expands its sub-items in place, and tapping
+// it again collapses back to a single row.
+func (e *Engine) cmdMenu(p Platform, msg *Message, args []string) {
 	if !supportsCards(p) {
 		e.cmdHelp(p, msg)
 		return
 	}
+	group := ""
+	if len(args) > 0 {
+		group = strings.ToLower(strings.TrimSpace(args[0]))
+	}
+	e.replyWithCard(p, msg.ReplyCtx, e.renderMenuCard(group))
+}
+
+func (e *Engine) renderMenuCard(activeGroup string) *Card {
+	activeGroup = strings.ToLower(strings.TrimSpace(activeGroup))
+	tabBtn := func(label, key string) CardButton {
+		if activeGroup == key {
+			return PrimaryBtn(label+" ▴", "nav:/menu")
+		}
+		return DefaultBtn(label+" ▾", "nav:/menu "+key)
+	}
+
 	b := NewCard().Title(e.i18n.T(MsgCardTitleMenu), "blue")
-	b.Markdown("**会话管理**").
-		Buttons(
+	b.ButtonsEqual(
+		tabBtn("会话管理", "session"),
+		tabBtn("Agent 设置", "agent"),
+		tabBtn("工具与帮助", "tools"),
+	)
+
+	switch activeGroup {
+	case "session":
+		b.Divider().Buttons(
 			DefaultBtn("/new", "act:/new"),
 			DefaultBtn("/list", "nav:/list"),
 			DefaultBtn("/current", "nav:/current"),
 			DefaultBtn("/dir", "nav:/dir"),
 			DefaultBtn("/bind", "cmd:/bind"),
-		).
-		Divider().
-		Markdown("**Agent 设置**").
-		Buttons(
+		).Note(e.i18n.T(MsgMenuSteerHint))
+	case "agent":
+		b.Divider().Buttons(
 			DefaultBtn("/model", "nav:/model"),
 			DefaultBtn("/reasoning", "nav:/reasoning"),
 			DefaultBtn("/mode", "nav:/mode"),
 			DefaultBtn("/lang", "nav:/lang"),
 			DefaultBtn("/quiet", "cmd:/quiet"),
-		).
-		Divider().
-		Markdown("**工具与帮助**").
-		Buttons(
+		)
+	case "tools":
+		b.Divider().Buttons(
 			DangerBtn("/stop", "act:/stop"),
 			DefaultBtn("/compress", "cmd:/compress"),
 			DefaultBtn("/skills", "nav:/skills"),
 			DefaultBtn("/status", "nav:/status"),
 			DefaultBtn("/usage", "cmd:/usage"),
-		).
-		Note(e.i18n.T(MsgMenuSteerHint))
-	e.replyWithCard(p, msg.ReplyCtx, b.Build())
+		)
+	}
+	return b.Build()
 }
 
 const defaultHelpGroup = "session"
@@ -14410,6 +14432,8 @@ func (e *Engine) handleCardNavWithPlatform(source Platform, action, sessionKey, 
 	switch cmd {
 	case "/help":
 		return e.renderHelpGroupCardFor(args, e.disabledCmdsFor(userID))
+	case "/menu":
+		return e.renderMenuCard(args)
 	case "/model":
 		return e.renderModelCard(sessionKey)
 	case "/reasoning":
