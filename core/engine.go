@@ -8171,9 +8171,21 @@ var builtinCommands = []struct {
 	{[]string{"web"}, "web"},
 	{[]string{"diff"}, "diff"},
 	{[]string{"ps", "btw"}, "ps"},
+	{[]string{"steer"}, "steer"},
 }
 
 func (e *Engine) cmdPs(p Platform, msg *Message, args []string) {
+	e.cmdPsOrSteer(p, msg, args, false)
+}
+
+// cmdSteer redirects the running task. Agents that accept mid-turn input get
+// it injected like /ps. Agents that cannot (queue-only sessions) get the text
+// queued as the next turn and the current turn cancelled, so it runs at once.
+func (e *Engine) cmdSteer(p Platform, msg *Message, args []string) {
+	e.cmdPsOrSteer(p, msg, args, true)
+}
+
+func (e *Engine) cmdPsOrSteer(p Platform, msg *Message, args []string, steer bool) {
 	text := strings.TrimSpace(strings.Join(args, " "))
 	if text == "" {
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgPsEmpty))
@@ -8203,7 +8215,21 @@ func (e *Engine) cmdPs(p Platform, msg *Message, args []string) {
 		state.mu.Lock()
 		workspaceDir := state.workspaceDir
 		state.mu.Unlock()
-		e.queuePsAsNextTurn(p, msg, text, iKey, workspaceDir, session, sessions, agent)
+		notice := MsgPsQueued
+		var canceller AgentSessionCanceller
+		if steer {
+			if c, ok := state.agentSession.(AgentSessionCanceller); ok {
+				canceller, notice = c, MsgSteerRedirected
+			}
+		}
+		if !e.queuePsAsNextTurn(p, msg, text, iKey, workspaceDir, session, sessions, agent, notice) {
+			return
+		}
+		if canceller != nil {
+			if err := canceller.CancelTurn(); err != nil {
+				slog.Warn("steer: cancel current turn failed; text stays queued", "error", err)
+			}
+		}
 		return
 	}
 	if err := state.agentSession.Send(text, "", nil, nil); err != nil {
@@ -8217,19 +8243,20 @@ func (e *Engine) cmdPs(p Platform, msg *Message, args []string) {
 // queuePsAsNextTurn queues a /ps text like a message sent while the session
 // is busy, telling the user it runs after the current turn rather than in it.
 // workspaceDir is the running turn's workspace (interactiveState.workspaceDir).
-func (e *Engine) queuePsAsNextTurn(p Platform, msg *Message, text, interactiveKey, workspaceDir string, session *Session, sessions *SessionManager, agent Agent) {
+func (e *Engine) queuePsAsNextTurn(p Platform, msg *Message, text, interactiveKey, workspaceDir string, session *Session, sessions *SessionManager, agent Agent, notice MsgKey) bool {
 	queued := *msg
 	queued.Content = text
 	queued.Images, queued.Files = nil, nil
-	if !e.queueBusySessionMessage(p, &queued, interactiveKey, MsgPsQueued) {
+	if !e.queueBusySessionMessage(p, &queued, interactiveKey, notice) {
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgPsSendFailed))
-		return
+		return false
 	}
 	// As for a queued message: the turn may have ended between the Busy
 	// check and the append, leaving no event loop to drain the queue.
 	if g, ok := session.TryLock(); ok {
 		go e.drainOrphanedQueue(session, sessions, interactiveKey, agent, workspaceDir, g)
 	}
+	return true
 }
 
 // matchPrefix finds a unique command matching the given prefix.
@@ -8493,6 +8520,8 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 		e.cmdWeb(p, msg, args)
 	case "ps":
 		e.cmdPs(p, msg, args)
+	case "steer":
+		e.cmdSteer(p, msg, args)
 	default:
 		if custom, ok := e.commands.Resolve(cmd); ok {
 			if disabledCmds[strings.ToLower(custom.Name)] {

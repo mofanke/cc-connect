@@ -1073,6 +1073,15 @@ func (s *acpSession) CurrentSessionID() string {
 	return s.currentACPSessionID()
 }
 
+// SpawnsProcessPerTurn reports that mid-turn input cannot be injected: Send is
+// one blocking session/prompt request, so a second Send during a turn would
+// stall behind the first. /ps queues the text as the next turn instead, and
+// /steer additionally cancels the current turn (see CancelTurn).
+func (s *acpSession) SpawnsProcessPerTurn() bool { return true }
+
+var _ core.PerTurnProcessSession = (*acpSession)(nil)
+var _ core.AgentSessionCanceller = (*acpSession)(nil)
+
 // CancelTurn sends an ACP session/cancel notification to abort the current
 // turn while keeping the session alive. The agent should cancel the active
 // LLM request and persist state, then wait for the next user message on the

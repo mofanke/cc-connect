@@ -356,6 +356,11 @@ func (a *TraeAgent) SetModel(model string) {
 	a.model = model
 	a.mu.Unlock()
 	slog.Info("acp: Trae CLI model changed for future sessions", "model", model)
+	// Also apply it to the running session through the generic ACP path
+	// (session/set_config_option) when Trae advertises a `model` option.
+	if model != "" {
+		a.Agent.SetModel(model)
+	}
 }
 
 func (a *TraeAgent) GetModel() string {
@@ -371,7 +376,10 @@ func (a *TraeAgent) AvailableModels(ctx context.Context) []core.ModelOption {
 	extra = append(extra, a.sessionEnv...)
 	workDir := a.workDir
 	a.mu.RUnlock()
-	return fetchTraeModels(ctx, cmd, workDir, extra)
+	if models := fetchTraeModels(ctx, cmd, workDir, extra); len(models) > 0 {
+		return models
+	}
+	return a.Agent.AvailableModels(ctx)
 }
 
 func (a *Agent) sessionArgsLocked() []string {
@@ -389,8 +397,12 @@ func (a *Agent) sessionArgsLocked() []string {
 
 func (a *TraeAgent) SetReasoningEffort(effort string) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.reasoningEffort = normalizeTraeReasoningEffort(effort)
+	normalized := a.reasoningEffort
+	a.mu.Unlock()
+	if normalized != "" {
+		a.Agent.SetReasoningEffort(normalized)
+	}
 }
 
 func (a *TraeAgent) GetReasoningEffort() string {

@@ -599,6 +599,7 @@ const (
 	MsgCardActorRequired MsgKey = "card_actor_required"
 	MsgRateLimited       MsgKey = "rate_limited"
 	MsgPsSent            MsgKey = "ps_sent"
+	MsgSteerRedirected   MsgKey = "steer_redirected"
 	MsgPsSendFailed      MsgKey = "ps_send_failed"
 	MsgPsQueued          MsgKey = "ps_queued"
 	MsgPsEmpty           MsgKey = "ps_empty"
@@ -672,6 +673,7 @@ const (
 	MsgBuiltinCmdDir       MsgKey = "dir"
 	MsgBuiltinCmdDiff      MsgKey = "diff"
 	MsgBuiltinCmdPs        MsgKey = "ps"
+	MsgBuiltinCmdSteer     MsgKey = "steer"
 
 	MsgDiffEmpty       MsgKey = "diff_empty"
 	MsgDiffNoDiff2HTML MsgKey = "diff_no_diff2html"
@@ -3855,6 +3857,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "✅ P.S. を送信しました。",
 		LangSpanish:            "✅ P.S. entregado.",
 	},
+	MsgSteerRedirected: {
+		LangEnglish:            "🧭 Steering: the current step was stopped and your instruction runs next.",
+		LangChinese:            "🧭 已转向：当前步骤已中止，你的指令将立即执行。",
+		LangTraditionalChinese: "🧭 已轉向：目前步驟已中止，你的指令將立即執行。",
+		LangJapanese:           "🧭 方向転換：現在のステップを中止し、指示を直ちに実行します。",
+		LangSpanish:            "🧭 Redirigido: se detuvo el paso actual y tu instrucción se ejecutará a continuación.",
+	},
 	MsgPsSendFailed: {
 		LangEnglish:            "❌ Failed to deliver P.S.",
 		LangChinese:            "❌ P.S. 发送失败。",
@@ -4314,6 +4323,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "向正在執行的任務追加補充資訊",
 		LangJapanese:           "実行中のタスクに補足情報を送信",
 		LangSpanish:            "Enviar un P.S. a la tarea en curso",
+	},
+	MsgBuiltinCmdSteer: {
+		LangEnglish:            "Steer the running task with a new instruction",
+		LangChinese:            "用新指令引导正在执行的任务",
+		LangTraditionalChinese: "用新指令引導正在執行的任務",
+		LangJapanese:           "新しい指示で実行中のタスクを誘導",
+		LangSpanish:            "Redirigir la tarea en curso con una nueva instrucción",
 	},
 	MsgDiffEmpty: {
 		LangEnglish:            "No diff — clean working tree (or no changes vs `%s`).",

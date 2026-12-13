@@ -458,7 +458,9 @@ type UserInputSteerer interface {
 // two processes then overwrite each other's steps in the conversation store
 // (losing one side from the agent's memory), and before the conversation ID
 // is known the second one opens a separate conversation. /ps therefore queues
-// the text as the next turn for these sessions instead of sending it.
+// the text as the next turn for these sessions instead of sending it, and
+// /steer also cancels the running turn when the session can do so.
+// Sessions whose Send blocks for the whole turn (ACP) use it the same way.
 type PerTurnProcessSession interface {
 	SpawnsProcessPerTurn() bool
 }
