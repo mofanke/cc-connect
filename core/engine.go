@@ -10680,7 +10680,7 @@ func (e *Engine) cmdUsage(p Platform, msg *Message) {
 		return
 	}
 
-	fetchCtx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+	fetchCtx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
 	defer cancel()
 
 	report, err := reporter.GetUsage(fetchCtx)
@@ -11749,7 +11749,7 @@ func (e *Engine) cmdModel(p Platform, msg *Message, args []string) {
 
 	if len(args) == 0 {
 		if !supportsCards(p) {
-			fetchCtx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+			fetchCtx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
 			defer cancel()
 			models := switcher.AvailableModels(fetchCtx)
 
@@ -11815,7 +11815,7 @@ func (e *Engine) cmdModel(p Platform, msg *Message, args []string) {
 
 	target := strings.TrimSpace(targetInput)
 	if modelSwitchNeedsLookup(target) {
-		fetchCtx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+		fetchCtx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
 		defer cancel()
 		models := switcher.AvailableModels(fetchCtx)
 		target = resolveModelSwitchTarget(target, models)
