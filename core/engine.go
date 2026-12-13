@@ -8226,7 +8226,13 @@ func (e *Engine) cmdPsOrSteer(p Platform, msg *Message, args []string, steer boo
 			return
 		}
 		if canceller != nil {
+			state.mu.Lock()
+			state.turnCancelled = true
+			state.mu.Unlock()
 			if err := canceller.CancelTurn(); err != nil {
+				state.mu.Lock()
+				state.turnCancelled = false
+				state.mu.Unlock()
 				slog.Warn("steer: cancel current turn failed; text stays queued", "error", err)
 			}
 		}

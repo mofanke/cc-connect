@@ -365,9 +365,6 @@ const (
 	MsgReasoningCurrent      MsgKey = "reasoning_current"
 	MsgReasoningChanged      MsgKey = "reasoning_changed"
 	MsgReasoningNotSupported MsgKey = "reasoning_not_supported"
-	MsgLiveConfigBusy        MsgKey = "live_config_busy"
-	MsgLiveConfigUnavailable MsgKey = "live_config_unavailable"
-	MsgLiveConfigInvalid     MsgKey = "live_config_invalid"
 
 	MsgCompressNotSupported MsgKey = "compress_not_supported"
 	MsgCompressing          MsgKey = "compressing"
@@ -2638,27 +2635,6 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "推理強度已切換為 `%s`，新會話將使用此設定。",
 		LangJapanese:           "推論強度を `%s` に切り替えました。新しいセッションで使用されます。",
 		LangSpanish:            "Esfuerzo de razonamiento cambiado a `%s`. Las nuevas sesiones usarán esta configuración.",
-	},
-	MsgLiveConfigBusy: {
-		LangEnglish:            "Session is busy; retry after the current turn.",
-		LangChinese:            "会话正在执行，请等待当前回复完成后重试。",
-		LangTraditionalChinese: "會話正在執行，請等待目前回覆完成後重試。",
-		LangJapanese:           "セッションは実行中です。応答の完了後に再試行してください。",
-		LangSpanish:            "La sesión está ocupada; vuelve a intentarlo después del turno actual.",
-	},
-	MsgLiveConfigUnavailable: {
-		LangEnglish:            "Live session configuration is unavailable for %s.",
-		LangChinese:            "当前会话未提供 %s 热切换选项。",
-		LangTraditionalChinese: "目前會話未提供 %s 熱切換選項。",
-		LangJapanese:           "このセッションでは %s の動的設定を利用できません。",
-		LangSpanish:            "La configuración en vivo de %s no está disponible en esta sesión.",
-	},
-	MsgLiveConfigInvalid: {
-		LangEnglish:            "Unsupported selection: %s",
-		LangChinese:            "不支持的选项：%s",
-		LangTraditionalChinese: "不支援的選項：%s",
-		LangJapanese:           "未対応の選択肢: %s",
-		LangSpanish:            "Selección no admitida: %s",
 	},
 	MsgReasoningNotSupported: {
 		LangEnglish:            "This agent does not support reasoning effort switching.",

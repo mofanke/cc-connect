@@ -348,8 +348,6 @@ type TraeAgent struct {
 	*Agent
 }
 
-func (a *TraeAgent) SupportsSessionConfig() bool { return true }
-
 func (a *TraeAgent) SetModel(model string) {
 	model = strings.TrimSpace(model)
 	a.mu.Lock()
@@ -374,6 +372,9 @@ func (a *TraeAgent) AvailableModels(ctx context.Context) []core.ModelOption {
 	cmd := a.cmd
 	extra := append([]string(nil), a.extraEnv...)
 	extra = append(extra, a.sessionEnv...)
+	if a.traeHome != "" {
+		extra = append(extra, "TRAE_HOME="+a.traeHome)
+	}
 	workDir := a.workDir
 	a.mu.RUnlock()
 	if models := fetchTraeModels(ctx, cmd, workDir, extra); len(models) > 0 {
@@ -432,7 +433,7 @@ func normalizeTraeReasoningEffort(effort string) string {
 
 func isTraeCLICommand(cmd string) bool {
 	base := strings.ToLower(filepath.Base(strings.TrimSpace(cmd)))
-	return base == "traecli" || base == "traex"
+	return base == "traecli" || base == "traex" || base == "trae-cli" || base == "coco"
 }
 
 type traeModelJSON struct {
