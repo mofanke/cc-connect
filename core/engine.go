@@ -8172,6 +8172,7 @@ var builtinCommands = []struct {
 	{[]string{"diff"}, "diff"},
 	{[]string{"ps", "btw"}, "ps"},
 	{[]string{"steer"}, "steer"},
+	{[]string{"menu"}, "menu"},
 }
 
 func (e *Engine) cmdPs(p Platform, msg *Message, args []string) {
@@ -8528,6 +8529,8 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 		e.cmdPs(p, msg, args)
 	case "steer":
 		e.cmdSteer(p, msg, args)
+	case "menu":
+		e.cmdMenu(p, msg)
 	default:
 		if custom, ok := e.commands.Resolve(cmd); ok {
 			if disabledCmds[strings.ToLower(custom.Name)] {
@@ -11447,6 +11450,45 @@ func (e *Engine) cmdStart(p Platform, msg *Message) {
 	e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgWelcome), name))
 }
 
+// cmdMenu sends a quick-action interactive card mirroring the bot's three
+// command groups (Session / Agent / Tools) so group threads have one-tap
+// access to the same menu items available in P2P custom bot menus.
+func (e *Engine) cmdMenu(p Platform, msg *Message) {
+	if !supportsCards(p) {
+		e.cmdHelp(p, msg)
+		return
+	}
+	b := NewCard().Title(e.i18n.T(MsgCardTitleMenu), "blue")
+	b.Markdown("**会话管理**").
+		Buttons(
+			DefaultBtn("/new", "act:/new"),
+			DefaultBtn("/list", "nav:/list"),
+			DefaultBtn("/current", "nav:/current"),
+			DefaultBtn("/dir", "nav:/dir"),
+			DefaultBtn("/bind", "cmd:/bind"),
+		).
+		Divider().
+		Markdown("**Agent 设置**").
+		Buttons(
+			DefaultBtn("/model", "nav:/model"),
+			DefaultBtn("/reasoning", "nav:/reasoning"),
+			DefaultBtn("/mode", "nav:/mode"),
+			DefaultBtn("/lang", "nav:/lang"),
+			DefaultBtn("/quiet", "cmd:/quiet"),
+		).
+		Divider().
+		Markdown("**工具与帮助**").
+		Buttons(
+			DangerBtn("/stop", "act:/stop"),
+			DefaultBtn("/compress", "cmd:/compress"),
+			DefaultBtn("/skills", "nav:/skills"),
+			DefaultBtn("/status", "nav:/status"),
+			DefaultBtn("/usage", "cmd:/usage"),
+		).
+		Note(e.i18n.T(MsgMenuSteerHint))
+	e.replyWithCard(p, msg.ReplyCtx, b.Build())
+}
+
 const defaultHelpGroup = "session"
 
 type helpCardItem struct {
@@ -11467,6 +11509,7 @@ func helpCardGroups() []helpCardGroup {
 			titleKey: MsgHelpSessionSection,
 			items: []helpCardItem{
 				{command: "/new", action: "act:/new"},
+				{command: "/steer", action: "cmd:/steer"},
 				{command: "/cancel", action: "cmd:/cancel"},
 				{command: "/list", action: "nav:/list"},
 				{command: "/current", action: "nav:/current"},

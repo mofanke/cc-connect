@@ -423,6 +423,8 @@ const (
 	MsgCardPrev                  MsgKey = "card_prev"
 	MsgCardNext                  MsgKey = "card_next"
 	MsgCardTitleStatus           MsgKey = "card_title_status"
+	MsgCardTitleMenu             MsgKey = "card_title_menu"
+	MsgMenuSteerHint             MsgKey = "menu_steer_hint"
 	MsgCardTitleLanguage         MsgKey = "card_title_language"
 	MsgCardTitleModel            MsgKey = "card_title_model"
 	MsgCardTitleReasoning        MsgKey = "card_title_reasoning"
@@ -2940,6 +2942,17 @@ var messages = map[MsgKey]map[Language]string{
 	MsgCardTitleModel: {
 		LangEnglish: "Model", LangChinese: "模型", LangTraditionalChinese: "模型",
 		LangJapanese: "モデル", LangSpanish: "Modelo",
+	},
+	MsgCardTitleMenu: {
+		LangEnglish: "Quick Menu", LangChinese: "快捷菜单", LangTraditionalChinese: "快捷選單",
+		LangJapanese: "クイックメニュー", LangSpanish: "Menú rápido",
+	},
+	MsgMenuSteerHint: {
+		LangEnglish:            "💡 Tip: while a task is running, send `/steer <new instruction>` to redirect it immediately.",
+		LangChinese:            "💡 提示：任务执行中直接发送 `/steer <新指令>` 可立即转向。",
+		LangTraditionalChinese: "💡 提示：任務執行中直接發送 `/steer <新指令>` 可立即轉向。",
+		LangJapanese:           "💡 ヒント：タスク実行中に `/steer <新しい指示>` を送ると即座に方向転換できます。",
+		LangSpanish:            "💡 Consejo: durante una tarea, envía `/steer <nueva instrucción>` para redirigirla.",
 	},
 	MsgCardTitleReasoning: {
 		LangEnglish: "Reasoning", LangChinese: "推理强度", LangTraditionalChinese: "推理強度",
