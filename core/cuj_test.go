@@ -73,6 +73,30 @@ func TestCUJ_A8_ImmediateReceiptsDuringStartupAndQueue(t *testing.T) {
 	env.assertReceipts("first", "second")
 }
 
+func TestCUJ_A10_BackgroundMessagePreservesFollowUp(t *testing.T) {
+	env := newReceiptAckEnv(t, nil)
+	env.send("first", "start background task", 1000)
+	env.awaitStartup()
+	close(env.startup.release)
+	env.awaitSendCount(1)
+	events := env.startup.session.events
+	events <- Event{Type: EventResult, Content: "task started", Done: true}
+	env.awaitVisible("task started")
+
+	env.send("follow-up", "answer another question", 2000)
+	env.awaitSendCount(2)
+	const background = "**报告**： `/tmp/report.md`"
+	events <- Event{Type: EventBackgroundText, Content: background}
+	env.awaitVisible(background)
+	events <- Event{Type: EventResult, Content: "follow-up answer", Done: true}
+	env.awaitVisible("follow-up answer")
+
+	env.send("third", "continue the conversation", 3000)
+	env.awaitSendCount(3)
+	events <- Event{Type: EventResult, Content: "third answer", Done: true}
+	env.awaitVisible("third answer")
+}
+
 // psSupplementSession echoes the actual supplement while leaving the initial
 // task open. The engine still owns all command routing and turn completion.
 type psSupplementSession struct {

@@ -5891,13 +5891,15 @@ func (e *Engine) runUnsolicitedReader(ctx context.Context, cancel context.Cancel
 			// drained before the foreground turn reads them.
 			select {
 			case <-ctx.Done():
-				slog.Warn("unsolicited reader: event received after cancellation, dropping",
-					"session", sessionKey, "event_type", event.Type)
-				state.mu.Lock()
-				state.eventsNeedResync = true
-				state.mu.Unlock()
-				flushPartial("cancelled")
-				return
+				if event.Type != EventBackgroundText {
+					slog.Warn("unsolicited reader: event received after cancellation, dropping",
+						"session", sessionKey, "event_type", event.Type)
+					state.mu.Lock()
+					state.eventsNeedResync = true
+					state.mu.Unlock()
+					flushPartial("cancelled")
+					return
+				}
 			default:
 			}
 
@@ -5944,7 +5946,7 @@ func (e *Engine) runUnsolicitedReader(ctx context.Context, cancel context.Cancel
 			case EventModelSwitch:
 				e.relayModelSwitch(p, replyCtx, sessionKey, event.ModelSwitch)
 
-			case EventResult:
+			case EventResult, EventBackgroundText:
 				// Prefer the full accumulated text over event.Content, which only
 				// contains the last assistant segment. Unlike the foreground reader
 				// this path never streams mid-turn text, so preferring textParts
@@ -5966,17 +5968,8 @@ func (e *Engine) runUnsolicitedReader(ctx context.Context, cancel context.Cancel
 					deliverParts = append(deliverParts, part)
 				}
 				fullResponse := event.Content
-				if len(deliverParts) > 0 {
+				if event.Type == EventResult && len(deliverParts) > 0 {
 					fullResponse = strings.Join(deliverParts, "")
-				}
-
-				// Background turns must honor NO_REPLY too: a bare marker
-				// means nothing is delivered, a trailing marker is stripped.
-				outbound, silent := resolveUnsolicitedReply(fullResponse)
-				if outbound != "" {
-					for _, chunk := range SplitMessageCodeFenceAware(outbound, maxPlatformMessageLen) {
-						e.send(p, replyCtx, chunk)
-					}
 				}
 
 				// Safety note: concurrent writes to session.History by the
@@ -5995,8 +5988,7 @@ func (e *Engine) runUnsolicitedReader(ctx context.Context, cancel context.Cancel
 				// fires, flushed chunks may arrive after or interleave with
 				// the next foreground turn's reply (delivery is still
 				// guaranteed; only ordering degrades).
-				session.AddHistory("assistant", fullResponse)
-				sessions.Save()
+				silent := e.deliverBackgroundText(p, replyCtx, session, sessions, fullResponse)
 
 				// Reset for potential subsequent unsolicited turn.
 				textParts = nil
@@ -6025,6 +6017,9 @@ func (e *Engine) runUnsolicitedReader(ctx context.Context, cancel context.Cancel
 					"session", sessionKey,
 					"response_len", len(fullResponse),
 					"silent", silent)
+				if ctx.Err() != nil {
+					return
+				}
 
 			case EventUserInputRequest:
 				e.showAsyncUserInput(state, p, replyCtx, event)
@@ -6464,6 +6459,9 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 		switch event.Type {
 		case EventModelSwitch:
 			e.relayModelSwitch(p, replyCtx, sessionKey, event.ModelSwitch)
+
+		case EventBackgroundText:
+			e.deliverBackgroundText(p, replyCtx, session, sessions, event.Content)
 
 		case EventHookRejected:
 			// Claude Code emits this between a Stop-hook-rejected draft and its
@@ -12714,6 +12712,8 @@ func (e *Engine) processCompressEvents(state *interactiveState, session *Session
 		}
 
 		switch event.Type {
+		case EventBackgroundText:
+			e.deliverBackgroundText(p, replyCtx, session, sessions, event.Content)
 		case EventText:
 			if !auto && event.Content != "" {
 				textParts = append(textParts, event.Content)
@@ -19539,6 +19539,18 @@ func stripTrailingSilent(text string) (string, bool) {
 		return text, false
 	}
 	return strings.TrimRight(stripped, " \t\r\n"), true
+}
+
+func (e *Engine) deliverBackgroundText(p Platform, replyCtx any, session *Session, sessions *SessionManager, text string) bool {
+	outbound, silent := resolveUnsolicitedReply(text)
+	if p != nil && outbound != "" {
+		for _, chunk := range SplitMessageCodeFenceAware(outbound, maxPlatformMessageLen) {
+			e.send(p, replyCtx, chunk)
+		}
+	}
+	session.AddHistory("assistant", text)
+	sessions.Save()
+	return silent
 }
 
 // resolveUnsolicitedReply applies NO_REPLY semantics to a background (unsolicited)

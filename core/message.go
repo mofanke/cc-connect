@@ -465,6 +465,7 @@ type EventType string
 
 const (
 	EventText              EventType = "text"               // intermediate or final text
+	EventBackgroundText    EventType = "background_text"    // complete out-of-turn text, independent of any active turn
 	EventHookRejected      EventType = "hook_rejected"      // Stop hook rejected prior assistant text
 	EventToolUse           EventType = "tool_use"           // tool invocation info
 	EventToolResult        EventType = "tool_result"        // tool execution result

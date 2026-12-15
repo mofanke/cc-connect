@@ -22,6 +22,10 @@ import (
 // roughly half the map (iteration order is arbitrary) to bound memory.
 const toolInputCacheMaxEntries = 1000
 
+// ACP has no end-of-turn marker for text arriving outside session/prompt.
+// A quiet interval lets streamed fragments form one background message.
+const backgroundTextIdle = 1200 * time.Millisecond
+
 type acpSession struct {
 	workDir string
 	events  chan core.Event
@@ -46,6 +50,10 @@ type acpSession struct {
 	eventMu         sync.Mutex
 	pendingThinking strings.Builder
 	thinkingSession string
+	backgroundText  strings.Builder
+	backgroundID    string
+	backgroundTimer *time.Timer
+	promptInFlight  bool // guarded by eventMu
 
 	permMu   sync.Mutex
 	permByID map[string]permState
@@ -65,14 +73,6 @@ type acpSession struct {
 	haveUsage      bool
 	availableModes []acpModeInfo
 	currentMode    string
-
-	// promptInFlight tracks active session/prompt RPCs. Text chunks that
-	// arrive while no prompt is in flight belong to background work (kimi
-	// acp runs /compact asynchronously and reports "Compaction completed"
-	// long after the /compact prompt's turn has ended) — they get a
-	// synthetic EventResult so the engine's unsolicited reader relays them
-	// to the platform instead of buffering them until the next turn.
-	promptInFlight atomic.Int32
 
 	callbacks sessionCallbacks // may be nil (tests, integration harness)
 }
@@ -153,6 +153,9 @@ func newACPSession(ctx context.Context, cfg acpSessionConfig) (*acpSession, erro
 	go func() {
 		defer s.wg.Done()
 		s.tr.readLoop(sessionCtx)
+		s.eventMu.Lock()
+		s.flushBackgroundTextLocked()
+		s.eventMu.Unlock()
 		waitErr := cmd.Wait()
 		if waitErr != nil {
 			msg := stderrBuf.String()
@@ -620,30 +623,65 @@ func (s *acpSession) onNotification(method string, params json.RawMessage) {
 		} `json:"update"`
 	}
 	_ = json.Unmarshal(params, &kindProbe)
-	hasVisible := false
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
 	for _, ev := range mapSessionUpdate(sid, params) {
 		if ev.Type == core.EventThinking && isThinkingChunk(kindProbe.Update.Kind) {
-			s.eventMu.Lock()
 			s.pendingThinking.WriteString(ev.Content)
 			s.thinkingSession = ev.SessionID
-			s.eventMu.Unlock()
 			continue
 		}
 		if ev.Type == core.EventToolResult && toolName != "" {
 			ev.ToolName = toolName
 		}
-		if ev.Type == core.EventText && ev.Content != "" {
-			hasVisible = true
+		if ev.Type == core.EventText && ev.Content != "" && !s.promptInFlight {
+			s.appendBackgroundTextLocked(ev)
+			continue
 		}
-		s.emit(ev)
+		s.emitLocked(ev)
 	}
-	// Out-of-turn text (background work reporting after its turn ended —
-	// e.g. kimi acp's "Compaction completed" chunk) would otherwise sit in
-	// the events buffer until the next foreground turn drains and drops it
-	// as stale. Close it with a synthetic result so the unsolicited reader
-	// relays it immediately.
-	if hasVisible && s.promptInFlight.Load() == 0 {
-		s.emit(core.Event{Type: core.EventResult, SessionID: sid, Done: true})
+}
+
+func (s *acpSession) appendBackgroundTextLocked(ev core.Event) {
+	if s.ctx.Err() != nil {
+		return
+	}
+	if s.backgroundTimer != nil {
+		if s.backgroundID != ev.SessionID {
+			s.flushBackgroundTextLocked()
+		} else {
+			s.backgroundTimer.Stop()
+		}
+	}
+	s.backgroundText.WriteString(ev.Content)
+	s.backgroundID = ev.SessionID
+	var timer *time.Timer
+	timer = time.AfterFunc(backgroundTextIdle, func() {
+		s.eventMu.Lock()
+		defer s.eventMu.Unlock()
+		// A callback that was already queued before Stop may still run.
+		if s.backgroundTimer == timer {
+			s.flushBackgroundTextLocked()
+		}
+	})
+	s.backgroundTimer = timer
+}
+
+func (s *acpSession) flushBackgroundTextLocked() {
+	if s.backgroundTimer == nil {
+		return
+	}
+	s.backgroundTimer.Stop()
+	s.backgroundTimer = nil
+	ev := core.Event{
+		Type:      core.EventBackgroundText,
+		Content:   s.backgroundText.String(),
+		SessionID: s.backgroundID,
+	}
+	s.backgroundText.Reset()
+	s.backgroundID = ""
+	if s.ctx.Err() == nil {
+		s.emitLocked(ev)
 	}
 }
 
@@ -949,6 +987,10 @@ func isThinkingChunk(kind string) bool {
 func (s *acpSession) emit(ev core.Event) {
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
+	s.emitLocked(ev)
+}
+
+func (s *acpSession) emitLocked(ev core.Event) {
 	if s.pendingThinking.Len() > 0 {
 		thinking := core.Event{
 			Type:      core.EventThinking,
@@ -1003,11 +1045,13 @@ func (s *acpSession) Send(prompt string, messageID string, images []core.ImageAt
 	}
 
 	slog.Debug("acp: sending session/prompt", "session_id", sid, "prompt_len", len(prompt))
-	s.promptInFlight.Add(1)
+	s.eventMu.Lock()
+	s.flushBackgroundTextLocked()
+	s.promptInFlight = true
+	s.eventMu.Unlock()
 	res, err := s.tr.call(s.ctx, "session/prompt", params)
 	if err != nil {
-		s.promptInFlight.Add(-1)
-		s.emit(core.Event{Type: core.EventError, Error: err})
+		s.finishPrompt(core.Event{Type: core.EventError, Error: err})
 		return fmt.Errorf("acp: session/prompt: %w", err)
 	}
 	slog.Debug("acp: session/prompt response", "session_id", sid, "response_len", len(res), "response", string(res))
@@ -1037,13 +1081,19 @@ func (s *acpSession) Send(prompt string, messageID string, images []core.ImageAt
 	// Keep the in-flight mark until after EventResult is queued so a text
 	// chunk racing in from the read loop is not mistaken for out-of-turn
 	// background output.
-	s.emit(core.Event{
+	s.finishPrompt(core.Event{
 		Type:      core.EventResult,
 		SessionID: sid,
 		Done:      true,
 	})
-	s.promptInFlight.Add(-1)
 	return nil
+}
+
+func (s *acpSession) finishPrompt(ev core.Event) {
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
+	s.emitLocked(ev)
+	s.promptInFlight = false
 }
 
 func (s *acpSession) appendImageRefs(prompt string, images []core.ImageAttachment) string {
@@ -1157,6 +1207,9 @@ func (s *acpSession) Alive() bool {
 func (s *acpSession) Close() error {
 	s.alive.Store(false)
 	s.cancel()
+	s.eventMu.Lock()
+	s.flushBackgroundTextLocked()
+	s.eventMu.Unlock()
 	if s.cmd != nil && s.cmd.Process != nil {
 		_ = s.cmd.Process.Kill()
 	}
