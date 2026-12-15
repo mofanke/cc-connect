@@ -6113,13 +6113,15 @@ func (e *Engine) runUnsolicitedReader(ctx context.Context, cancel context.Cancel
 			// drained before the foreground turn reads them.
 			select {
 			case <-ctx.Done():
-				slog.Warn("unsolicited reader: event received after cancellation, dropping",
-					"session", sessionKey, "event_type", event.Type)
-				state.mu.Lock()
-				state.eventsNeedResync = true
-				state.mu.Unlock()
-				flushPartial("cancelled")
-				return
+				if event.Type != EventBackgroundText {
+					slog.Warn("unsolicited reader: event received after cancellation, dropping",
+						"session", sessionKey, "event_type", event.Type)
+					state.mu.Lock()
+					state.eventsNeedResync = true
+					state.mu.Unlock()
+					flushPartial("cancelled")
+					return
+				}
 			default:
 			}
 
@@ -6166,7 +6168,7 @@ func (e *Engine) runUnsolicitedReader(ctx context.Context, cancel context.Cancel
 			case EventModelSwitch:
 				e.relayModelSwitch(p, replyCtx, sessionKey, event.ModelSwitch)
 
-			case EventResult:
+			case EventResult, EventBackgroundText:
 				// Prefer the full accumulated text over event.Content, which only
 				// contains the last assistant segment. Unlike the foreground reader
 				// this path never streams mid-turn text, so preferring textParts
@@ -6188,17 +6190,8 @@ func (e *Engine) runUnsolicitedReader(ctx context.Context, cancel context.Cancel
 					deliverParts = append(deliverParts, part)
 				}
 				fullResponse := event.Content
-				if len(deliverParts) > 0 {
+				if event.Type == EventResult && len(deliverParts) > 0 {
 					fullResponse = strings.Join(deliverParts, "")
-				}
-
-				// Background turns must honor NO_REPLY too: a bare marker
-				// means nothing is delivered, a trailing marker is stripped.
-				outbound, silent := resolveUnsolicitedReply(fullResponse)
-				if outbound != "" {
-					for _, chunk := range SplitMessageCodeFenceAware(outbound, maxPlatformMessageLen) {
-						e.send(p, replyCtx, chunk)
-					}
 				}
 
 				// Safety note: concurrent writes to session.History by the
@@ -6217,8 +6210,7 @@ func (e *Engine) runUnsolicitedReader(ctx context.Context, cancel context.Cancel
 				// fires, flushed chunks may arrive after or interleave with
 				// the next foreground turn's reply (delivery is still
 				// guaranteed; only ordering degrades).
-				session.AddHistory("assistant", fullResponse)
-				sessions.Save()
+				silent := e.deliverBackgroundText(p, replyCtx, session, sessions, fullResponse)
 
 				// Reset for potential subsequent unsolicited turn.
 				textParts = nil
@@ -6247,6 +6239,9 @@ func (e *Engine) runUnsolicitedReader(ctx context.Context, cancel context.Cancel
 					"session", sessionKey,
 					"response_len", len(fullResponse),
 					"silent", silent)
+				if ctx.Err() != nil {
+					return
+				}
 
 			case EventUserInputRequest:
 				e.showAsyncUserInput(state, p, replyCtx, event)
@@ -6686,6 +6681,9 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 		switch event.Type {
 		case EventModelSwitch:
 			e.relayModelSwitch(p, replyCtx, sessionKey, event.ModelSwitch)
+
+		case EventBackgroundText:
+			e.deliverBackgroundText(p, replyCtx, session, sessions, event.Content)
 
 		case EventHookRejected:
 			// Claude Code emits this between a Stop-hook-rejected draft and its
@@ -8402,9 +8400,22 @@ var builtinCommands = []struct {
 	{[]string{"web"}, "web"},
 	{[]string{"diff"}, "diff"},
 	{[]string{"ps", "btw"}, "ps"},
+	{[]string{"steer"}, "steer"},
+	{[]string{"menu"}, "menu"},
 }
 
 func (e *Engine) cmdPs(p Platform, msg *Message, args []string) {
+	e.cmdPsOrSteer(p, msg, args, false)
+}
+
+// cmdSteer redirects the running task. Agents that accept mid-turn input get
+// it injected like /ps. Agents that cannot (queue-only sessions) get the text
+// queued as the next turn and the current turn cancelled, so it runs at once.
+func (e *Engine) cmdSteer(p Platform, msg *Message, args []string) {
+	e.cmdPsOrSteer(p, msg, args, true)
+}
+
+func (e *Engine) cmdPsOrSteer(p Platform, msg *Message, args []string, steer bool) {
 	text := strings.TrimSpace(strings.Join(args, " "))
 	if text == "" {
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgPsEmpty))
@@ -8434,7 +8445,27 @@ func (e *Engine) cmdPs(p Platform, msg *Message, args []string) {
 		state.mu.Lock()
 		workspaceDir := state.workspaceDir
 		state.mu.Unlock()
-		e.queuePsAsNextTurn(p, msg, text, iKey, workspaceDir, session, sessions, agent)
+		notice := MsgPsQueued
+		var canceller AgentSessionCanceller
+		if steer {
+			if c, ok := state.agentSession.(AgentSessionCanceller); ok {
+				canceller, notice = c, MsgSteerRedirected
+			}
+		}
+		if !e.queuePsAsNextTurn(p, msg, text, iKey, workspaceDir, session, sessions, agent, notice) {
+			return
+		}
+		if canceller != nil {
+			state.mu.Lock()
+			state.turnCancelled = true
+			state.mu.Unlock()
+			if err := canceller.CancelTurn(); err != nil {
+				state.mu.Lock()
+				state.turnCancelled = false
+				state.mu.Unlock()
+				slog.Warn("steer: cancel current turn failed; text stays queued", "error", err)
+			}
+		}
 		return
 	}
 	if msg.committedInboundReceipt != nil {
@@ -8454,19 +8485,20 @@ func (e *Engine) cmdPs(p Platform, msg *Message, args []string) {
 // queuePsAsNextTurn queues a /ps text like a message sent while the session
 // is busy, telling the user it runs after the current turn rather than in it.
 // workspaceDir is the running turn's workspace (interactiveState.workspaceDir).
-func (e *Engine) queuePsAsNextTurn(p Platform, msg *Message, text, interactiveKey, workspaceDir string, session *Session, sessions *SessionManager, agent Agent) {
+func (e *Engine) queuePsAsNextTurn(p Platform, msg *Message, text, interactiveKey, workspaceDir string, session *Session, sessions *SessionManager, agent Agent, notice MsgKey) bool {
 	queued := *msg
 	queued.Content = text
 	queued.Images, queued.Files = nil, nil
-	if !e.queueBusySessionMessage(p, &queued, interactiveKey, MsgPsQueued) {
+	if !e.queueBusySessionMessage(p, &queued, interactiveKey, notice) {
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgPsSendFailed))
-		return
+		return false
 	}
 	// As for a queued message: the turn may have ended between the Busy
 	// check and the append, leaving no event loop to drain the queue.
 	if g, ok := session.TryLock(); ok {
 		go e.drainOrphanedQueue(session, sessions, interactiveKey, agent, workspaceDir, g)
 	}
+	return true
 }
 
 // matchPrefix finds a unique command matching the given prefix.
@@ -8730,6 +8762,10 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 		e.cmdWeb(p, msg, args)
 	case "ps":
 		e.cmdPs(p, msg, args)
+	case "steer":
+		e.cmdSteer(p, msg, args)
+	case "menu":
+		e.cmdMenu(p, msg, args)
 	default:
 		if custom, ok := e.commands.Resolve(cmd); ok {
 			if disabledCmds[strings.ToLower(custom.Name)] {
@@ -10904,7 +10940,7 @@ func (e *Engine) cmdUsage(p Platform, msg *Message) {
 		return
 	}
 
-	fetchCtx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+	fetchCtx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
 	defer cancel()
 
 	report, err := reporter.GetUsage(fetchCtx)
@@ -10935,6 +10971,19 @@ func formatUsageReport(report *UsageReport, lang Language) string {
 }
 
 func formatUsageBlocks(report *UsageReport, lang Language) string {
+	if report.Grouped {
+		var groups []string
+		for _, bucket := range report.Buckets {
+			blocks := formatUsageBlocks(&UsageReport{Buckets: []UsageBucket{bucket}}, lang)
+			if blocks != "" {
+				groups = append(groups, bucket.Name+blocks)
+			}
+		}
+		if len(groups) == 0 {
+			return ""
+		}
+		return "\n\n" + strings.Join(groups, "\n\n")
+	}
 	primary, secondary := selectUsageWindows(report)
 	var sections []string
 	if primary != nil {
@@ -10949,21 +10998,17 @@ func formatUsageBlocks(report *UsageReport, lang Language) string {
 	return "\n\n" + strings.Join(sections, "\n\n")
 }
 
+// accountDisplay deliberately excludes personal identifiers (such as email
+// addresses): quota replies can be posted to shared chats, and enterprise
+// Feishu DLP rejects messages containing EMAIL_ADDRESS (code 230028).
 func accountDisplay(report *UsageReport) string {
-	var base string
-	if report.Email != "" {
-		base = report.Email
-	} else if report.AccountID != "" {
-		base = report.AccountID
-	} else if report.UserID != "" {
-		base = report.UserID
-	} else {
-		base = "-"
-	}
 	if report.Plan != "" {
-		return fmt.Sprintf("%s (%s)", base, report.Plan)
+		return report.Plan
 	}
-	return base
+	if report.Provider != "" {
+		return report.Provider
+	}
+	return "-"
 }
 
 func selectUsageWindows(report *UsageReport) (*UsageWindow, *UsageWindow) {
@@ -11598,6 +11643,68 @@ func (e *Engine) cmdStart(p Platform, msg *Message) {
 	e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgWelcome), name))
 }
 
+// cmdMenu sends a compact collapsible quick-action card mirroring the bot's
+// three command groups (Session / Agent / Tools). By default only the 3 top
+// buttons are shown; tapping one expands its sub-items in place, and tapping
+// it again collapses back to a single row.
+func (e *Engine) cmdMenu(p Platform, msg *Message, args []string) {
+	if !supportsCards(p) {
+		e.cmdHelp(p, msg)
+		return
+	}
+	group := ""
+	if len(args) > 0 {
+		group = strings.ToLower(strings.TrimSpace(args[0]))
+	}
+	e.replyWithCard(p, msg.ReplyCtx, e.renderMenuCard(group))
+}
+
+func (e *Engine) renderMenuCard(activeGroup string) *Card {
+	activeGroup = strings.ToLower(strings.TrimSpace(activeGroup))
+	tabBtn := func(label, key string) CardButton {
+		if activeGroup == key {
+			return PrimaryBtn(label+" ▴", "nav:/menu")
+		}
+		return DefaultBtn(label+" ▾", "nav:/menu "+key)
+	}
+
+	b := NewCard().Title(e.i18n.T(MsgCardTitleMenu), "blue")
+	b.ButtonsEqual(
+		tabBtn(e.i18n.T(MsgMenuSession), "session"),
+		tabBtn(e.i18n.T(MsgMenuAgent), "agent"),
+		tabBtn(e.i18n.T(MsgMenuTools), "tools"),
+	)
+
+	switch activeGroup {
+	case "session":
+		b.Divider().Buttons(
+			DefaultBtn("/new", "act:/new"),
+			DefaultBtn("/list", "nav:/list"),
+			DefaultBtn("/current", "nav:/current"),
+			DefaultBtn("/dir", "nav:/dir"),
+			DefaultBtn("/bind", "cmd:/bind"),
+			DefaultBtn("/steer", "cmd:/steer"),
+		).Note(e.i18n.T(MsgMenuSteerHint))
+	case "agent":
+		b.Divider().Buttons(
+			DefaultBtn("/model", "nav:/model"),
+			DefaultBtn("/reasoning", "nav:/reasoning"),
+			DefaultBtn("/mode", "nav:/mode"),
+			DefaultBtn("/lang", "nav:/lang"),
+			DefaultBtn("/quiet", "cmd:/quiet"),
+		)
+	case "tools":
+		b.Divider().Buttons(
+			DangerBtn("/stop", "act:/stop"),
+			DefaultBtn("/compress", "cmd:/compress"),
+			DefaultBtn("/skills", "nav:/skills"),
+			DefaultBtn("/status", "nav:/status"),
+			DefaultBtn("/usage", "cmd:/usage"),
+		)
+	}
+	return b.Build()
+}
+
 const defaultHelpGroup = "session"
 
 type helpCardItem struct {
@@ -11618,6 +11725,7 @@ func helpCardGroups() []helpCardGroup {
 			titleKey: MsgHelpSessionSection,
 			items: []helpCardItem{
 				{command: "/new", action: "act:/new"},
+				{command: "/steer", action: "cmd:/steer"},
 				{command: "/cancel", action: "cmd:/cancel"},
 				{command: "/list", action: "nav:/list"},
 				{command: "/current", action: "nav:/current"},
@@ -11906,7 +12014,7 @@ func (e *Engine) cmdModel(p Platform, msg *Message, args []string) {
 
 	if len(args) == 0 {
 		if !supportsCards(p) {
-			fetchCtx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+			fetchCtx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
 			defer cancel()
 			models := switcher.AvailableModels(fetchCtx)
 
@@ -11972,7 +12080,7 @@ func (e *Engine) cmdModel(p Platform, msg *Message, args []string) {
 
 	target := strings.TrimSpace(targetInput)
 	if modelSwitchNeedsLookup(target) {
-		fetchCtx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+		fetchCtx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
 		defer cancel()
 		models := switcher.AvailableModels(fetchCtx)
 		target = resolveModelSwitchTarget(target, models)
@@ -12829,6 +12937,8 @@ func (e *Engine) processCompressEvents(state *interactiveState, session *Session
 		}
 
 		switch event.Type {
+		case EventBackgroundText:
+			e.deliverBackgroundText(p, replyCtx, session, sessions, event.Content)
 		case EventText:
 			if !auto && event.Content != "" {
 				textParts = append(textParts, event.Content)
@@ -14532,6 +14642,8 @@ func (e *Engine) handleCardNavWithPlatform(source Platform, action, sessionKey, 
 	switch cmd {
 	case "/help":
 		return e.renderHelpGroupCardFor(args, e.disabledCmdsFor(userID))
+	case "/menu":
+		return e.renderMenuCard(args)
 	case "/model":
 		return e.renderModelCard(sessionKey)
 	case "/reasoning":
@@ -19692,6 +19804,18 @@ func stripTrailingSilent(text string) (string, bool) {
 		return text, false
 	}
 	return strings.TrimRight(stripped, " \t\r\n"), true
+}
+
+func (e *Engine) deliverBackgroundText(p Platform, replyCtx any, session *Session, sessions *SessionManager, text string) bool {
+	outbound, silent := resolveUnsolicitedReply(text)
+	if p != nil && outbound != "" {
+		for _, chunk := range SplitMessageCodeFenceAware(outbound, maxPlatformMessageLen) {
+			e.send(p, replyCtx, chunk)
+		}
+	}
+	session.AddHistory("assistant", text)
+	sessions.Save()
+	return silent
 }
 
 // resolveUnsolicitedReply applies NO_REPLY semantics to a background (unsolicited)
