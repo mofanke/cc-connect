@@ -24,7 +24,7 @@ func (p *interactivePlatform) ReplyCard(ctx context.Context, rctx any, card *cor
 		return fmt.Errorf("%s: invalid reply context type %T", p.tag(), rctx)
 	}
 
-	cardJSON := renderCard(card, rc.sessionKey)
+	cardJSON := p.renderOutgoingCard(card, rc)
 	if !p.shouldUseThreadOrReplyAPI(rc) {
 		if rc.chatID == "" {
 			return fmt.Errorf("%s: chatID is empty, cannot send card", p.tag())
@@ -50,6 +50,20 @@ func (p *interactivePlatform) SendCard(ctx context.Context, rctx any, card *core
 
 	cardJSON := renderCard(card, rc.sessionKey)
 	return p.createMessage(ctx, rc.chatID, rc.receiveIDType, larkim.MsgTypeInteractive, cardJSON, "send card")
+}
+
+func (p *interactivePlatform) renderOutgoingCard(card *core.Card, rc replyContext) string {
+	if card != nil && p.askQuestionMention && p.shouldUseThreadOrReplyAPI(rc) && p.shouldReplyInThread(rc) {
+		requester := card.QuestionRequesterID
+		if strings.HasPrefix(requester, "ou_") && len(requester) > len("ou_") && isValidFeishuLookupID(requester) {
+			withMention := *card
+			withMention.Elements = append([]core.CardElement{
+				core.CardMarkdown{Content: "<at id=" + requester + "></at>"},
+			}, card.Elements...)
+			card = &withMention
+		}
+	}
+	return renderCard(card, rc.sessionKey)
 }
 
 // RefreshCard updates a previously rendered card in-place using the Patch API.

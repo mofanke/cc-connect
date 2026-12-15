@@ -175,6 +175,7 @@ type Platform struct {
 	shareSessionInChannel      bool
 	threadIsolation            bool
 	threadReplyAll             bool
+	askQuestionMention         bool
 	groupChatHistoryShare      bool
 	// soloChatReplyAll admits group messages without @bot when the chat has
 	// exactly one human member and one bot (this one): there is nobody else
@@ -523,6 +524,7 @@ func newPlatform(name, domain string, opts map[string]any) (core.Platform, error
 	shareSessionInChannel, _ := opts["share_session_in_channel"].(bool)
 	threadIsolation, _ := opts["thread_isolation"].(bool)
 	threadReplyAll, _ := opts["thread_reply_all"].(bool)
+	askQuestionMention, _ := opts["ask_question_mention_requester"].(bool)
 	if threadReplyAll && !threadIsolation {
 		slog.Warn(name + ": thread_reply_all only applies with thread_isolation = true; ignoring")
 	}
@@ -710,6 +712,7 @@ func newPlatform(name, domain string, opts map[string]any) (core.Platform, error
 		shareSessionInChannel:      shareSessionInChannel,
 		threadIsolation:            threadIsolation,
 		threadReplyAll:             threadReplyAll,
+		askQuestionMention:         askQuestionMention,
 		groupChatHistoryShare:      groupChatHistoryShare,
 		soloChatReplyAll:           soloChatReplyAll,
 		resolveMentions:            resolveMentionsOpt,

@@ -34,12 +34,12 @@ func TestIssue1076_OrdinaryOptionsRemainSelectable(t *testing.T) {
 	questions := []UserQuestion{{Question: "Choose an approach", Options: []UserQuestionOption{{Label: labels[0]}, {Label: labels[1]}, {Label: labels[2]}}}}
 	e := newTestEngine()
 	inline := &stubInlineButtonPlatform{stubPlatformEngine: stubPlatformEngine{n: "telegram"}}
-	e.sendAskQuestionPrompt(inline, "ctx", questions, 0)
+	e.sendAskQuestionPrompt(inline, "ctx", questions, 0, "")
 	if got := len(inline.buttonRows); got != len(labels) {
 		t.Fatalf("inline buttons=%d, want %d", got, len(labels))
 	}
 	card := &stubCardPlatform{stubPlatformEngine: stubPlatformEngine{n: "feishu"}}
-	e.sendAskQuestionPrompt(card, "ctx", questions, 0)
+	e.sendAskQuestionPrompt(card, "ctx", questions, 0, "")
 	if got := countCardActionValues(card.sentCards[0], "askq:"); got != len(labels) {
 		t.Fatalf("card buttons=%d, want %d", got, len(labels))
 	}
@@ -95,7 +95,7 @@ func TestIssue1076_CustomOptionIsNotAButton(t *testing.T) {
 	e := newTestEngine()
 	questions := customAnswerQuestion()
 	cardPlatform := &stubCardPlatform{stubPlatformEngine: stubPlatformEngine{n: "feishu"}}
-	e.sendAskQuestionPrompt(cardPlatform, "ctx", questions, 0)
+	e.sendAskQuestionPrompt(cardPlatform, "ctx", questions, 0, "")
 	if got := countCardActionValues(cardPlatform.sentCards[0], "askq:"); got != 2 {
 		t.Fatalf("card option buttons=%d, want 2 non-custom options", got)
 	}
@@ -103,7 +103,7 @@ func TestIssue1076_CustomOptionIsNotAButton(t *testing.T) {
 		t.Fatal("card does not instruct user to type a custom answer")
 	}
 	inlinePlatform := &stubInlineButtonPlatform{stubPlatformEngine: stubPlatformEngine{n: "telegram"}}
-	e.sendAskQuestionPrompt(inlinePlatform, "ctx", questions, 0)
+	e.sendAskQuestionPrompt(inlinePlatform, "ctx", questions, 0, "")
 	if got := len(inlinePlatform.buttonRows); got != 2 {
 		t.Fatalf("inline option buttons=%d, want 2 non-custom options", got)
 	}

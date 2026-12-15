@@ -3275,6 +3275,47 @@ func TestCUJ_C8_RequestBoundPermissionCards(t *testing.T) {
 	t.Fatalf("stale allow-all must leave the next request available to deny: %v", p.getSent())
 }
 
+func TestCUJ_C9_QuestionCardsKeepOriginalRequester(t *testing.T) {
+	p := &cujPermissionCardPlatform{stubPlatformEngine: stubPlatformEngine{n: "card"}, cards: make(chan *Card, 2)}
+	agent := &cujAgent{nextSessionEvents: []Event{
+		{Type: EventPermissionRequest, RequestID: "question", ToolName: "AskUserQuestion", Questions: []UserQuestion{
+			{Question: "Which runtime?", Options: []UserQuestionOption{{Label: "Go"}}},
+			{Question: "Which mode?", Options: []UserQuestionOption{{Label: "Development"}}},
+		}},
+		{Type: EventResult, Content: "configuration complete", Done: true},
+	}}
+	e := NewEngine("question-requester", agent, []Platform{p}, filepath.Join(t.TempDir(), "sessions.json"), LangEnglish)
+	registerCUJEngineCleanup(t, e)
+	env := &cujEnv{t: t, engine: e, plat: &p.stubPlatformEngine, agent: agent}
+	send := func(id, actor, content string) {
+		e.ReceiveMessage(p, &Message{
+			SessionKey: "card:shared", Platform: p.Name(), ReplyCtx: "ctx",
+			MessageID: id, UserID: actor, Content: content,
+		})
+	}
+	expectQuestion := func(text string) {
+		t.Helper()
+		select {
+		case card := <-p.cards:
+			if card.QuestionRequesterID != "alice" || !strings.Contains(card.RenderText(), text) {
+				t.Fatalf("question card should show %q to Alice, got %+v", text, card)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("question card %q was not delivered", text)
+		}
+	}
+	send("initial", "alice", "configure the application")
+	expectQuestion("Which runtime?")
+	send("foreign", "bob", "1")
+	env.waitFor("foreign answer rejected", 3*time.Second, func() bool {
+		return env.sentContains(e.i18n.T(MsgCardRequesterOnly))
+	})
+	send("first-answer", "alice", "1")
+	expectQuestion("Which mode?")
+	send("second-answer", "alice", "1")
+	env.waitFor("request completed", 3*time.Second, func() bool { return env.sentContains("configuration complete") })
+}
+
 // A shared conversation does not make another member the task's approver.
 func TestCUJ_H6_SharedPermissionStaysWithRequester(t *testing.T) {
 	p := &strictTeamPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}, shared: true}
