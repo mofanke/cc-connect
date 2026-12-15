@@ -427,6 +427,11 @@ const (
 	MsgCardPrev                  MsgKey = "card_prev"
 	MsgCardNext                  MsgKey = "card_next"
 	MsgCardTitleStatus           MsgKey = "card_title_status"
+	MsgCardTitleMenu             MsgKey = "card_title_menu"
+	MsgMenuSession               MsgKey = "menu_session"
+	MsgMenuAgent                 MsgKey = "menu_agent"
+	MsgMenuTools                 MsgKey = "menu_tools"
+	MsgMenuSteerHint             MsgKey = "menu_steer_hint"
 	MsgCardTitleLanguage         MsgKey = "card_title_language"
 	MsgCardTitleModel            MsgKey = "card_title_model"
 	MsgCardTitleReasoning        MsgKey = "card_title_reasoning"
@@ -600,6 +605,7 @@ const (
 	MsgCardActorRequired MsgKey = "card_actor_required"
 	MsgRateLimited       MsgKey = "rate_limited"
 	MsgPsSent            MsgKey = "ps_sent"
+	MsgSteerRedirected   MsgKey = "steer_redirected"
 	MsgPsSendFailed      MsgKey = "ps_send_failed"
 	MsgPsQueued          MsgKey = "ps_queued"
 	MsgPsEmpty           MsgKey = "ps_empty"
@@ -673,6 +679,7 @@ const (
 	MsgBuiltinCmdDir       MsgKey = "dir"
 	MsgBuiltinCmdDiff      MsgKey = "diff"
 	MsgBuiltinCmdPs        MsgKey = "ps"
+	MsgBuiltinCmdSteer     MsgKey = "steer"
 
 	MsgDiffEmpty       MsgKey = "diff_empty"
 	MsgDiffNoDiff2HTML MsgKey = "diff_no_diff2html"
@@ -2952,6 +2959,29 @@ var messages = map[MsgKey]map[Language]string{
 		LangEnglish: "Model", LangChinese: "模型", LangTraditionalChinese: "模型",
 		LangJapanese: "モデル", LangSpanish: "Modelo",
 	},
+	MsgCardTitleMenu: {
+		LangEnglish: "Quick Menu", LangChinese: "快捷菜单", LangTraditionalChinese: "快捷選單",
+		LangJapanese: "クイックメニュー", LangSpanish: "Menú rápido",
+	},
+	MsgMenuSession: {
+		LangEnglish: "Sessions", LangChinese: "会话管理", LangTraditionalChinese: "工作階段管理",
+		LangJapanese: "セッション管理", LangSpanish: "Sesiones",
+	},
+	MsgMenuAgent: {
+		LangEnglish: "Agent Settings", LangChinese: "Agent 设置", LangTraditionalChinese: "Agent 設定",
+		LangJapanese: "エージェント設定", LangSpanish: "Ajustes del agente",
+	},
+	MsgMenuTools: {
+		LangEnglish: "Tools and Help", LangChinese: "工具与帮助", LangTraditionalChinese: "工具與說明",
+		LangJapanese: "ツールとヘルプ", LangSpanish: "Herramientas y ayuda",
+	},
+	MsgMenuSteerHint: {
+		LangEnglish:            "💡 Tip: while a task is running, send `/steer <new instruction>` to redirect it immediately.",
+		LangChinese:            "💡 提示：任务执行中直接发送 `/steer <新指令>` 可立即转向。",
+		LangTraditionalChinese: "💡 提示：任務執行中直接發送 `/steer <新指令>` 可立即轉向。",
+		LangJapanese:           "💡 ヒント：タスク実行中に `/steer <新しい指示>` を送ると即座に方向転換できます。",
+		LangSpanish:            "💡 Consejo: durante una tarea, envía `/steer <nueva instrucción>` para redirigirla.",
+	},
 	MsgCardTitleReasoning: {
 		LangEnglish: "Reasoning", LangChinese: "推理强度", LangTraditionalChinese: "推理強度",
 		LangJapanese: "推論強度", LangSpanish: "Razonamiento",
@@ -3844,6 +3874,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "✅ P.S. を送信しました。",
 		LangSpanish:            "✅ P.S. entregado.",
 	},
+	MsgSteerRedirected: {
+		LangEnglish:            "🧭 Steering: the current step was stopped and your instruction runs next.",
+		LangChinese:            "🧭 已转向：当前步骤已中止，你的指令将立即执行。",
+		LangTraditionalChinese: "🧭 已轉向：目前步驟已中止，你的指令將立即執行。",
+		LangJapanese:           "🧭 方向転換：現在のステップを中止し、指示を直ちに実行します。",
+		LangSpanish:            "🧭 Redirigido: se detuvo el paso actual y tu instrucción se ejecutará a continuación.",
+	},
 	MsgPsSendFailed: {
 		LangEnglish:            "❌ Failed to deliver P.S.",
 		LangChinese:            "❌ P.S. 发送失败。",
@@ -4303,6 +4340,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "向正在執行的任務追加補充資訊",
 		LangJapanese:           "実行中のタスクに補足情報を送信",
 		LangSpanish:            "Enviar un P.S. a la tarea en curso",
+	},
+	MsgBuiltinCmdSteer: {
+		LangEnglish:            "Steer the running task with a new instruction",
+		LangChinese:            "用新指令引导正在执行的任务",
+		LangTraditionalChinese: "用新指令引導正在執行的任務",
+		LangJapanese:           "新しい指示で実行中のタスクを誘導",
+		LangSpanish:            "Redirigir la tarea en curso con una nueva instrucción",
 	},
 	MsgDiffEmpty: {
 		LangEnglish:            "No diff — clean working tree (or no changes vs `%s`).",

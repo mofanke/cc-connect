@@ -57,7 +57,7 @@ func (a *Agent) GetUsage(ctx context.Context) (*core.UsageReport, error) {
 //
 // The percentage is what remains, while core.UsageWindow stores what was used.
 func parseAgyUsage(out string, now time.Time) *core.UsageReport {
-	report := &core.UsageReport{Provider: "antigravity"}
+	report := &core.UsageReport{Provider: "antigravity", Grouped: true}
 	byName := make(map[string]int)
 
 	for _, line := range strings.Split(out, "\n") {

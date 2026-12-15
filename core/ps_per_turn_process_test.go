@@ -133,3 +133,53 @@ func TestCUJ_PsOnPerTurnProcessAgentRunsAfterCurrentTurn(t *testing.T) {
 		t.Fatalf("P.S. reported as delivered into the running task: %v", p.getSent())
 	}
 }
+
+// cancellablePerTurnSession is a queue-only session that can cancel its turn.
+type cancellablePerTurnSession struct {
+	*perTurnProcessSession
+	cancelled int
+}
+
+func (s *cancellablePerTurnSession) CancelTurn() error {
+	s.sendMu.Lock()
+	s.cancelled++
+	s.sendMu.Unlock()
+	return nil
+}
+
+func TestCmdSteer_QueueOnlySession_QueuesAndCancelsTurn(t *testing.T) {
+	sess := &cancellablePerTurnSession{perTurnProcessSession: &perTurnProcessSession{queuingAgentSession: newQueuingSession("steer-acp"), perTurn: true}}
+	e, p, state, _ := busyPsEngine(t, sess)
+
+	e.cmdSteer(p, &Message{SessionKey: "test:user1", MessageID: "m-steer", UserID: "u", ReplyCtx: "ctx"}, []string{"use", "sqlite"})
+
+	if calls := sess.sends(); len(calls) != 0 {
+		t.Fatalf("Send during a busy turn must not be called: %v", calls)
+	}
+	sess.sendMu.Lock()
+	cancelled := sess.cancelled
+	sess.sendMu.Unlock()
+	if cancelled != 1 {
+		t.Fatalf("CancelTurn calls = %d, want 1", cancelled)
+	}
+	state.mu.Lock()
+	pending := append([]queuedMessage(nil), state.pendingMessages...)
+	state.mu.Unlock()
+	if len(pending) != 1 || pending[0].content != "use sqlite" {
+		t.Fatalf("pending = %+v, want the steer text queued as the next turn", pending)
+	}
+	if sent := p.getSent(); len(sent) != 1 || sent[0] != e.i18n.T(MsgSteerRedirected) {
+		t.Fatalf("replies = %v, want the steer notice", sent)
+	}
+}
+
+func TestCmdSteer_LiveSession_SendsIntoRunningTurn(t *testing.T) {
+	sess := &perTurnProcessSession{queuingAgentSession: newQueuingSession("steer-live"), perTurn: false}
+	e, p, _, _ := busyPsEngine(t, sess)
+
+	e.cmdSteer(p, &Message{SessionKey: "test:user1", ReplyCtx: "ctx"}, []string{"stop", "refactoring"})
+
+	if calls := sess.sends(); len(calls) != 1 || calls[0] != "stop refactoring" {
+		t.Fatalf("sends = %v, want the steer sent into the live turn", calls)
+	}
+}
