@@ -11,6 +11,9 @@ import (
 type Card struct {
 	Header   *CardHeader
 	Elements []CardElement
+	// QuestionRequesterID is the authenticated requester of a pending question.
+	// Card adapters may use it to notify the requester on initial delivery.
+	QuestionRequesterID string `json:"-"`
 }
 
 // CardHeader is the optional colored title bar of a card.

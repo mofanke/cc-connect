@@ -1186,6 +1186,8 @@ app_secret = "your-feishu-app-secret"
 # thread_isolation = false  # If true, group messages use Feishu reply threads as session boundaries (one thread/root = one agent session and, in multi-workspace mode, one workspace binding)
 # thread_reply_all = false  # Requires thread_isolation = true. Once THIS bot has been @mentioned in a thread, subsequent unmentioned human messages in that thread reply without re-@mentioning (safe for multi-bot groups; messages @mentioning others or sent by bots are ignored)
 #                           # 设为 true 时，群聊按飞书话题/根消息隔离会话；multi-workspace 模式下每个话题也独立绑定 workspace
+# ask_question_mention_requester = false # @mention the requester on question cards sent into an isolated Feishu/Lark topic
+#                                        # 问答卡发到隔离话题时 @本轮发起人，默认关闭
 # Share non-mentioned group messages as context with the next bot-triggered turn.
 # Messages themselves do not trigger a reply.
 # group_chat_history_share = false

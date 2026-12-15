@@ -29,7 +29,7 @@ func (e *Engine) showAsyncUserInput(state *interactiveState, p Platform, replyCt
 	pending.actorID = state.currentActorID
 	state.pendingUserInput = pending
 	state.mu.Unlock()
-	e.sendAskQuestionPrompt(p, replyCtx, pending.questions, 0, pending.id)
+	e.sendAskQuestionPrompt(p, replyCtx, pending.questions, 0, pending.actorID, pending.id)
 }
 
 // Unlike a permission request, an async question neither stops the event reader
@@ -78,7 +78,7 @@ func (e *Engine) handleAsyncUserInput(p Platform, msg *Message, content, key str
 		if !msg.CardAnswerRendered {
 			e.reply(p, msg.ReplyCtx, fmt.Sprintf("✅ %s: **%s**", question.Question, answer))
 		}
-		e.sendAskQuestionPrompt(p, msg.ReplyCtx, pending.questions, next, pending.id)
+		e.sendAskQuestionPrompt(p, msg.ReplyCtx, pending.questions, next, pending.actorID, pending.id)
 		return content, true
 	}
 	pending.responding = true

@@ -7539,7 +7539,7 @@ func TestBuildAskQuestionResponse(t *testing.T) {
 func TestSendAskQuestionPrompt_CardPlatform(t *testing.T) {
 	e := newTestEngine()
 	p := &stubCardPlatform{stubPlatformEngine: stubPlatformEngine{n: "feishu"}}
-	e.sendAskQuestionPrompt(p, "ctx", testQuestions(), 0)
+	e.sendAskQuestionPrompt(p, "ctx", testQuestions(), 0, "")
 
 	if len(p.sentCards) != 1 {
 		t.Fatalf("expected 1 card, got %d", len(p.sentCards))
@@ -7567,7 +7567,7 @@ func TestSendAskQuestionPrompt_CardPlatform(t *testing.T) {
 func TestSendAskQuestionPrompt_CardPlatform_SingleSelectUsesActionRows(t *testing.T) {
 	e := newTestEngine()
 	p := &stubCardPlatform{stubPlatformEngine: stubPlatformEngine{n: "feishu"}}
-	e.sendAskQuestionPrompt(p, "ctx", testQuestions(), 0)
+	e.sendAskQuestionPrompt(p, "ctx", testQuestions(), 0, "")
 
 	if len(p.sentCards) != 1 {
 		t.Fatalf("expected 1 card, got %d", len(p.sentCards))
@@ -7616,7 +7616,7 @@ func TestSendAskQuestionPrompt_CardPlatform_MultiQuestion_ShowsIndex(t *testing.
 	e := newTestEngine()
 	p := &stubCardPlatform{stubPlatformEngine: stubPlatformEngine{n: "feishu"}}
 	qs := testMultiQuestions()
-	e.sendAskQuestionPrompt(p, "ctx", qs, 0)
+	e.sendAskQuestionPrompt(p, "ctx", qs, 0, "")
 
 	if len(p.sentCards) != 1 {
 		t.Fatalf("expected 1 card, got %d", len(p.sentCards))
@@ -7630,7 +7630,7 @@ func TestSendAskQuestionPrompt_CardPlatform_MultiQuestion_ShowsIndex(t *testing.
 func TestSendAskQuestionPrompt_InlineButtonPlatform(t *testing.T) {
 	e := newTestEngine()
 	p := &stubInlineButtonPlatform{stubPlatformEngine: stubPlatformEngine{n: "telegram"}}
-	e.sendAskQuestionPrompt(p, "ctx", testQuestions(), 0)
+	e.sendAskQuestionPrompt(p, "ctx", testQuestions(), 0, "")
 
 	if len(p.buttonRows) != 3 {
 		t.Fatalf("expected 3 button rows, got %d", len(p.buttonRows))
@@ -7645,7 +7645,7 @@ func TestSendAskQuestionPrompt_InlineButtonPlatform_MultiSelectUsesText(t *testi
 	p := &stubInlineButtonPlatform{stubPlatformEngine: stubPlatformEngine{n: "telegram"}}
 	questions := testQuestions()
 	questions[0].MultiSelect = true
-	e.sendAskQuestionPrompt(p, "ctx", questions, 0)
+	e.sendAskQuestionPrompt(p, "ctx", questions, 0, "")
 
 	if len(p.buttonRows) != 0 {
 		t.Fatalf("multi-select prompt offered single-answer buttons: %v", p.buttonRows)
@@ -7659,7 +7659,7 @@ func TestSendAskQuestionPrompt_InlineButtonPlatform_MultiSelectUsesText(t *testi
 func TestSendAskQuestionPrompt_PlainPlatform(t *testing.T) {
 	e := newTestEngine()
 	p := &stubPlatformEngine{n: "plain"}
-	e.sendAskQuestionPrompt(p, "ctx", testQuestions(), 0)
+	e.sendAskQuestionPrompt(p, "ctx", testQuestions(), 0, "")
 
 	if len(p.sent) != 1 {
 		t.Fatal("expected 1 message")

@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -211,6 +212,33 @@ func TestAsyncUserInput_MultipleQuestionsAndRetryAfterFailure(t *testing.T) {
 	e.handleAsyncUserInput(p, msg, "local", key, e.sessions)
 	if len(s.steered) != 1 || s.steered[0] != "Which database?: SQLite\nDeployment?: local" {
 		t.Fatalf("answers = %v", s.steered)
+	}
+}
+
+func TestAsyncUserInput_CardsKeepCapturedRequester(t *testing.T) {
+	p := &stubCardPlatform{stubPlatformEngine: stubPlatformEngine{n: "card"}}
+	e := NewEngine("questions", &stubAgent{}, []Platform{p}, filepath.Join(t.TempDir(), "sessions.json"), LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+	const key = "card:shared"
+	state := &interactiveState{platform: p, currentActorID: "alice"}
+	e.interactiveStates[key] = state
+	questions := append(testQuestions(), UserQuestion{Question: "Deployment?"})
+	e.showAsyncUserInput(state, p, "ctx", Event{RequestID: "question", Questions: questions})
+
+	state.mu.Lock()
+	state.setTurnActorLocked("bob")
+	state.mu.Unlock()
+	msg := &Message{SessionKey: key, UserID: "alice", ReplyCtx: "ctx", CardAnswerRendered: true}
+	if _, handled := e.handleAsyncUserInput(p, msg, "1", key, e.sessions); !handled {
+		t.Fatal("original requester could not answer")
+	}
+	if len(p.sentCards) != 2 {
+		t.Fatalf("sent %d question cards, want 2", len(p.sentCards))
+	}
+	for _, card := range p.sentCards {
+		if card.QuestionRequesterID != "alice" {
+			t.Fatalf("question requester = %q, want Alice", card.QuestionRequesterID)
+		}
 	}
 }
 
