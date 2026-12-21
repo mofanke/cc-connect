@@ -816,6 +816,15 @@ const (
 	MsgDirCardEmptyHistory MsgKey = "dir_card_empty_history"
 	MsgDirCardReset        MsgKey = "dir_card_reset"
 	MsgDirCardPrev         MsgKey = "dir_card_prev"
+	MsgDirBrowseTitle      MsgKey = "dir_browse_title"
+	MsgDirBrowseCurrent    MsgKey = "dir_browse_current"
+	MsgDirBrowseEmpty      MsgKey = "dir_browse_empty"
+	MsgDirBrowseEnter      MsgKey = "dir_browse_enter"
+	MsgDirBrowseSelect     MsgKey = "dir_browse_select"
+	MsgDirBrowseUp         MsgKey = "dir_browse_up"
+	MsgDirBrowseHistory    MsgKey = "dir_browse_history"
+	MsgDirBrowseButton     MsgKey = "dir_browse_button"
+	MsgDirBrowseTextHint   MsgKey = "dir_browse_text_hint"
 	MsgShow                MsgKey = "show"
 	MsgShowUsage           MsgKey = "show_usage"
 	MsgShowParseError      MsgKey = "show_parse_error"
@@ -5401,6 +5410,69 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "上一目錄",
 		LangJapanese:           "前へ",
 		LangSpanish:            "Anterior",
+	},
+	MsgDirBrowseTitle: {
+		LangEnglish:            "Browse directories",
+		LangChinese:            "浏览目录",
+		LangTraditionalChinese: "瀏覽目錄",
+		LangJapanese:           "ディレクトリを参照",
+		LangSpanish:            "Explorar directorios",
+	},
+	MsgDirBrowseCurrent: {
+		LangEnglish:            "📂 Browsing: `%s`",
+		LangChinese:            "📂 当前浏览: `%s`",
+		LangTraditionalChinese: "📂 目前瀏覽: `%s`",
+		LangJapanese:           "📂 参照中: `%s`",
+		LangSpanish:            "📂 Explorando: `%s`",
+	},
+	MsgDirBrowseEmpty: {
+		LangEnglish:            "(no sub-directories)",
+		LangChinese:            "（没有子目录）",
+		LangTraditionalChinese: "（沒有子目錄）",
+		LangJapanese:           "（サブディレクトリなし）",
+		LangSpanish:            "(sin subdirectorios)",
+	},
+	MsgDirBrowseEnter: {
+		LangEnglish:            "Open",
+		LangChinese:            "进入",
+		LangTraditionalChinese: "進入",
+		LangJapanese:           "開く",
+		LangSpanish:            "Abrir",
+	},
+	MsgDirBrowseSelect: {
+		LangEnglish:            "Select this directory",
+		LangChinese:            "选择此目录",
+		LangTraditionalChinese: "選擇此目錄",
+		LangJapanese:           "このディレクトリを選択",
+		LangSpanish:            "Elegir este directorio",
+	},
+	MsgDirBrowseUp: {
+		LangEnglish:            "Up",
+		LangChinese:            "上一级",
+		LangTraditionalChinese: "上一級",
+		LangJapanese:           "上へ",
+		LangSpanish:            "Subir",
+	},
+	MsgDirBrowseHistory: {
+		LangEnglish:            "History",
+		LangChinese:            "历史",
+		LangTraditionalChinese: "歷史",
+		LangJapanese:           "履歴",
+		LangSpanish:            "Historial",
+	},
+	MsgDirBrowseButton: {
+		LangEnglish:            "Browse",
+		LangChinese:            "浏览",
+		LangTraditionalChinese: "瀏覽",
+		LangJapanese:           "参照",
+		LangSpanish:            "Explorar",
+	},
+	MsgDirBrowseTextHint: {
+		LangEnglish:            "Reply `/dir browse <N>` to open a folder, `/dir browse 0` to go up, `/dir browse ok` to select the current one.",
+		LangChinese:            "回复 `/dir browse <序号>` 进入子目录，`/dir browse 0` 返回上级，`/dir browse ok` 选择当前目录。",
+		LangTraditionalChinese: "回覆 `/dir browse <序號>` 進入子目錄，`/dir browse 0` 返回上級，`/dir browse ok` 選擇目前目錄。",
+		LangJapanese:           "`/dir browse <番号>` で開く、`/dir browse 0` で上へ、`/dir browse ok` で現在のディレクトリを選択。",
+		LangSpanish:            "Responde `/dir browse <N>` para abrir, `/dir browse 0` para subir, `/dir browse ok` para elegir el actual.",
 	},
 	MsgShow: {
 		LangEnglish:            "View file / directory / snippet by reference",

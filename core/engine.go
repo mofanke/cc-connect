@@ -387,6 +387,7 @@ type RateLimitCfg struct {
 type Engine struct {
 	modelMu               sync.Mutex // serializes runtime model/effort updates within this worker
 	runtimeConfigGen      atomic.Uint64
+	dirBrowseState        sync.Map // sessionKey -> last browsed dir (text /dir browse)
 	name                  string
 	agent                 Agent
 	platforms             []Platform
@@ -13254,6 +13255,15 @@ func (e *Engine) cmdDir(p Platform, msg *Message, args []string) {
 
 	currentDir := switcher.GetWorkDir()
 
+	if len(args) > 0 && strings.EqualFold(args[0], "browse") {
+		if supportsCards(p) {
+			e.replyWithCard(p, msg.ReplyCtx, e.renderDirBrowseCard(msg.SessionKey, strings.Join(args[1:], " "), 1))
+		} else {
+			e.cmdDirBrowseText(p, msg, args[1:])
+		}
+		return
+	}
+
 	if len(args) == 0 {
 		if supportsCards(p) {
 			e.replyWithCard(p, msg.ReplyCtx, e.renderDirCardSafe(e.messageLaneKey(msg), 1))
@@ -18240,6 +18250,10 @@ func (e *Engine) handleCardNavWithPlatform(source Platform, action, sessionKey, 
 		}
 		return e.renderListCardSafe(sessionKey, page)
 	case "/dir":
+		if strings.HasPrefix(args, "browse") {
+			page, path := parseDirBrowseArgs(strings.TrimPrefix(args, "browse"))
+			return e.renderDirBrowseCard(sessionKey, path, page)
+		}
 		page := 1
 		if args != "" {
 			if n, err := strconv.Atoi(args); err == nil && n > 0 {
@@ -18640,6 +18654,12 @@ func (e *Engine) executeCardAction(cmd, args, sessionKey string) {
 		ik := e.interactiveKeyForSessionKey(sessionKey)
 		var applyArgs []string
 		switch fields[0] {
+		case "pick":
+			p := strings.TrimSpace(strings.TrimPrefix(args, "pick"))
+			if p == "" {
+				return
+			}
+			applyArgs = []string{p}
 		case "select":
 			if len(fields) < 2 {
 				return
@@ -19547,6 +19567,7 @@ func (e *Engine) renderDirCard(sessionKey string, page int) (*Card, error) {
 		actionRow = append(actionRow, DefaultBtn(e.i18n.T(MsgDirCardPrev), "act:/dir prev"))
 	}
 	actionRow = append(actionRow, DefaultBtn(e.i18n.T(MsgDirCardReset), "act:/dir reset"))
+	actionRow = append(actionRow, PrimaryBtn(e.i18n.T(MsgDirBrowseButton), "nav:/dir browse 1 "+currentDir))
 	cb.Buttons(actionRow...)
 
 	var navBtns []CardButton
