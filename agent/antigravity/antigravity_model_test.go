@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/chenhg5/cc-connect/core"
@@ -133,6 +134,40 @@ func TestAvailableModels_UsesAgyModelsThroughCmdPrefix(t *testing.T) {
 	}
 }
 
+func TestAvailableModels_LiveDiscoveryBeatsConfiguredList(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "agy")
+	body := "#!/bin/sh\n[ \"$1\" = models ] || exit 1\nprintf 'model-new\\tNew\\n'\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{
+		cmd:       script,
+		activeIdx: 0,
+		providers: []core.ProviderConfig{{Name: "p", Models: []core.ModelOption{{Name: "model-old"}}}},
+	}
+	got := a.AvailableModels(context.Background())
+	if len(got) != 1 || got[0].Name != "model-new" {
+		t.Fatalf("AvailableModels = %+v, want live model-new over configured model-old", got)
+	}
+}
+
+func TestAvailableModels_FallsBackToConfiguredWhenDiscoveryFails(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "agy")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GEMINI_API_KEY", "")
+	a := &Agent{
+		cmd:       script,
+		activeIdx: 0,
+		providers: []core.ProviderConfig{{Name: "p", Models: []core.ModelOption{{Name: "model-old"}}}},
+	}
+	got := a.AvailableModels(context.Background())
+	if len(got) != 1 || got[0].Name != "model-old" {
+		t.Fatalf("AvailableModels = %+v, want configured model-old", got)
+	}
+}
+
 func TestReasoningEffort(t *testing.T) {
 	script := writeFakeAgy(t, "  --effort <low|medium|high>  Reasoning effort\n", "")
 	a := &Agent{cmd: script, activeIdx: -1}
@@ -144,4 +179,50 @@ func TestReasoningEffort(t *testing.T) {
 	if got := a.GetReasoningEffort(); got != "" {
 		t.Fatalf("effort = %q, want empty for unknown value", got)
 	}
+}
+
+func TestSkillDirs_IncludesAgentsAndGemini(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	workDir := filepath.Join(t.TempDir(), "ws")
+
+	a := &Agent{workDir: workDir}
+	dirs := a.SkillDirs()
+	want := []string{
+		filepath.Join(workDir, ".agents", "skills"),
+		filepath.Join(workDir, ".gemini", "skills"),
+		filepath.Join(homeDir, ".agents", "skills"),
+		filepath.Join(homeDir, ".gemini", "skills"),
+	}
+	if len(dirs) != len(want) {
+		t.Fatalf("SkillDirs() = %v, want %v", dirs, want)
+	}
+	for i := range want {
+		if dirs[i] != want[i] {
+			t.Fatalf("SkillDirs()[%d] = %q, want %q", i, dirs[i], want[i])
+		}
+	}
+}
+
+func TestWorkDirConcurrentAccess_NoRace(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	a := &Agent{workDir: t.TempDir()}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				if idx%2 == 0 {
+					a.SetWorkDir(filepath.Join(t.TempDir(), "ws"))
+				} else {
+					_ = a.SkillDirs()
+					_ = a.CommandDirs()
+					_ = a.ProjectMemoryFile()
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
 }

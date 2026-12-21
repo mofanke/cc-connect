@@ -57,13 +57,25 @@ func TestAvailableModels_NativeListOverridesStaleCacheAndGenericAPI(t *testing.T
 	}
 }
 
-func TestAvailableModels_ExplicitProviderModelsOverrideNativeCatalog(t *testing.T) {
-	a := nativeModelTestAgent(t, "unexpected")
+func TestAvailableModels_NativeCatalogOverridesConfiguredProviderModels(t *testing.T) {
+	a := nativeModelTestAgent(t, "pages")
+	a.activeIdx = 0
+	configured := []core.ModelOption{{Name: "provider-choice"}}
+	a.providers = []core.ProviderConfig{{Models: configured}}
+	want := []core.ModelOption{{Name: "native-first", Desc: "Native description"}, {Name: "native-second"}}
+	if got := a.AvailableModels(context.Background()); !reflect.DeepEqual(got, want) {
+		t.Fatalf("AvailableModels() = %#v, want live native list %#v over configured %#v", got, want, configured)
+	}
+}
+
+func TestAvailableModels_FallsBackToConfiguredProviderModelsWhenDiscoveryFails(t *testing.T) {
+	a := nativeModelTestAgent(t, "unsupported")
+	t.Setenv("OPENAI_API_KEY", "")
 	a.activeIdx = 0
 	want := []core.ModelOption{{Name: "provider-choice"}}
 	a.providers = []core.ProviderConfig{{Models: want}}
 	if got := a.AvailableModels(context.Background()); !reflect.DeepEqual(got, want) {
-		t.Fatalf("explicit model list = %#v, want %#v", got, want)
+		t.Fatalf("AvailableModels() = %#v, want configured fallback %#v", got, want)
 	}
 }
 
