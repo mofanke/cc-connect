@@ -59,6 +59,18 @@ func TestSanitizeClaudeUsageOutput_RendersCursorMoves(t *testing.T) {
 	}
 }
 
+func TestClaudeUsageTerminal_CSI_G(t *testing.T) {
+	terminal := newClaudeUsageTerminal()
+	terminal.Write([]byte("Current\x1b[12Gsession\r\n\x1b[1G0%\x1b[5Gused"))
+	got := normalizeClaudeUsageText(terminal.String())
+	if !strings.Contains(got, "Current session") {
+		t.Fatalf("expected Current session, got: %q", got)
+	}
+	if !strings.Contains(got, "0% used") {
+		t.Fatalf("expected 0%% used, got: %q", got)
+	}
+}
+
 func TestParseClaudeUsageReport_Success(t *testing.T) {
 	loc := mustLoadLocation(t, "Asia/Seoul")
 	now := time.Date(2026, time.December, 22, 12, 0, 0, 0, loc)
@@ -338,6 +350,74 @@ func TestAgentGetUsageSmoke(t *testing.T) {
 	}
 	windows := report.Buckets[0].Windows
 	t.Logf("current session: %d%%; current week: %d%%", windows[0].UsedPercent, windows[1].UsedPercent)
+}
+
+func TestPromptActionForScreen(t *testing.T) {
+	tests := []struct {
+		name   string
+		screen string
+		want   string
+	}{
+		{
+			name:   "empty screen",
+			screen: "",
+			want:   "",
+		},
+		{
+			name: "quick safety check default no selected",
+			screen: `Quick safety check: Is this a project you created or one you trust?
+❯ No, exit
+  Yes, I trust this folder
+Enter to confirm · Esc to cancel`,
+			want: "\x1b[B\r",
+		},
+		{
+			name: "quick safety check yes already selected",
+			screen: `Quick safety check: Is this a project you created or one you trust?
+  No, exit
+❯ Yes, I trust this folder
+Enter to confirm · Esc to cancel`,
+			want: "\r",
+		},
+		{
+			name: "bypass permissions default no selected",
+			screen: `WARNING: Claude Code running in Bypass Permissions mode
+❯ No, exit
+  Yes, I accept
+Enter to confirm · Esc to cancel`,
+			want: "\x1b[B\r",
+		},
+		{
+			name: "bypass permissions yes already selected",
+			screen: `WARNING: Claude Code running in Bypass Permissions mode
+  No, exit
+❯ Yes, I accept
+Enter to confirm · Esc to cancel`,
+			want: "\r",
+		},
+		{
+			name: "telemetry prompt",
+			screen: `Help improve Claude Code by sharing telemetry?
+1. Yes
+2. No
+Enter to confirm`,
+			want: "\x1b[B\r",
+		},
+		{
+			name:   "generic enter to confirm",
+			screen: "Press Enter to confirm",
+			want:   "\r",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := promptActionForScreen(tt.screen)
+			if got != tt.want {
+				t.Fatalf("promptActionForScreen() = %q, want %q", got, tt.want)
+			}
+		})
+	}
 }
 
 func mustLoadLocation(t *testing.T, name string) *time.Location {

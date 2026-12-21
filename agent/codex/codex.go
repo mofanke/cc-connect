@@ -351,9 +351,8 @@ func (a *Agent) AvailableModels(ctx context.Context) []core.ModelOption {
 	if len(minimaxModels) > 0 {
 		return minimaxModels
 	}
-	if models := a.configuredModels(); len(models) > 0 {
-		return models
-	}
+	// Live discovery wins so new Codex models show up without editing config.
+	// The provider's configured list is the fallback when discovery fails.
 	if models, err := a.loadModelsFromCLI(ctx); err == nil && len(models) > 0 {
 		return models
 	} else if err != nil {
@@ -366,6 +365,9 @@ func (a *Agent) AvailableModels(ctx context.Context) []core.ModelOption {
 		return models
 	}
 	if models := readCodexCachedModels(); len(models) > 0 {
+		return models
+	}
+	if models := a.configuredModels(); len(models) > 0 {
 		return models
 	}
 	return defaultCodexModels()

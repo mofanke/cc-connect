@@ -287,13 +287,15 @@ func (a *Agent) configuredModels() []core.ModelOption {
 }
 
 func (a *Agent) AvailableModels(ctx context.Context) []core.ModelOption {
-	if models := a.configuredModels(); len(models) > 0 {
-		return models
-	}
+	// Live discovery wins so new agy models show up without editing config.
+	// The provider's configured list is the fallback when discovery fails.
 	if models := a.fetchModelsFromCLI(ctx); len(models) > 0 {
 		return models
 	}
 	if models := a.fetchModelsFromAPI(ctx); len(models) > 0 {
+		return models
+	}
+	if models := a.configuredModels(); len(models) > 0 {
 		return models
 	}
 	return []core.ModelOption{

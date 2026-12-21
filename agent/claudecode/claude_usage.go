@@ -74,8 +74,12 @@ func (b *lockedBuffer) String() string {
 }
 
 func (a *Agent) GetUsage(ctx context.Context) (*core.UsageReport, error) {
-	if _, err := exec.LookPath("claude"); err != nil {
-		return nil, fmt.Errorf("claudecode: 'claude' CLI not found in PATH")
+	bin := "claude"
+	if a.cmd != "" {
+		bin = a.cmd
+	}
+	if _, err := exec.LookPath(bin); err != nil {
+		return nil, fmt.Errorf("claudecode: %q CLI not found in PATH", bin)
 	}
 
 	screen, err := a.runClaudeUsageProbe(ctx)
@@ -109,14 +113,11 @@ func (a *Agent) runClaudeUsageProbe(ctx context.Context) (string, error) {
 		"--permission-mode", "plan",
 		"--no-chrome",
 	}
-	if err := probeCtx.Err(); err != nil {
-		return "", fmt.Errorf("claudecode: start Claude Code /usage: %w", err)
-	}
 	bin := "claude"
 	if a.cmd != "" {
 		bin = a.cmd
 	}
-	cmd := exec.Command(bin, args...)
+	cmd := exec.CommandContext(probeCtx, bin, args...)
 	cmd.Dir = workDir
 	// Do not let an inherited stderr pipe keep Wait blocked after Claude exits.
 	cmd.WaitDelay = claudeUsageStderrDrain
@@ -378,7 +379,23 @@ func nextClaudeUsageProbeAction(screen string, state *claudeUsageProbeState, now
 	return ""
 }
 
-func promptActionForScreen(lower string) string {
+func promptActionForScreen(screen string) string {
+	lower := strings.ToLower(screen)
+	if lower == "" {
+		return ""
+	}
+	if strings.Contains(lower, "quick safety check") || strings.Contains(lower, "yes, i trust this folder") {
+		if strings.Contains(lower, "❯ yes, i trust this folder") || strings.Contains(lower, "> yes, i trust this folder") {
+			return "\r"
+		}
+		return "\x1b[B\r"
+	}
+	if strings.Contains(lower, "bypass permissions mode") || strings.Contains(lower, "yes, i accept") {
+		if strings.Contains(lower, "❯ yes, i accept") || strings.Contains(lower, "> yes, i accept") {
+			return "\r"
+		}
+		return "\x1b[B\r"
+	}
 	if (strings.Contains(lower, "telemetry") || strings.Contains(lower, "help improve") || strings.Contains(lower, "usage data")) &&
 		(strings.Contains(lower, "2. no") || strings.Contains(lower, "2. disable") || strings.Contains(lower, "2. don't")) {
 		return "\x1b[B\r"
@@ -840,10 +857,6 @@ func (t *claudeUsageTerminal) applyCSI(params string, final byte) {
 				t.col = 0
 			}
 		}
-	case 'G':
-		// Claude's renderer uses horizontal absolute positioning instead of
-		// emitting spaces between words, including in the trust and usage panels.
-		t.col = parseCSIInt(params, 1) - 1
 	case 'H', 'f':
 		row, col := parseCSICursor(params)
 		if row < 0 {
@@ -854,6 +867,12 @@ func (t *claudeUsageTerminal) applyCSI(params string, final byte) {
 		}
 		t.row, t.col = row, col
 		t.ensureRow(t.row)
+	case 'G':
+		col := parseCSIInt(params, 1) - 1
+		if col < 0 {
+			col = 0
+		}
+		t.col = col
 	case 'J':
 		if params == "2" || params == "" {
 			t.lines = [][]rune{nil}

@@ -134,6 +134,40 @@ func TestAvailableModels_UsesAgyModelsThroughCmdPrefix(t *testing.T) {
 	}
 }
 
+func TestAvailableModels_LiveDiscoveryBeatsConfiguredList(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "agy")
+	body := "#!/bin/sh\n[ \"$1\" = models ] || exit 1\nprintf 'model-new\\tNew\\n'\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{
+		cmd:       script,
+		activeIdx: 0,
+		providers: []core.ProviderConfig{{Name: "p", Models: []core.ModelOption{{Name: "model-old"}}}},
+	}
+	got := a.AvailableModels(context.Background())
+	if len(got) != 1 || got[0].Name != "model-new" {
+		t.Fatalf("AvailableModels = %+v, want live model-new over configured model-old", got)
+	}
+}
+
+func TestAvailableModels_FallsBackToConfiguredWhenDiscoveryFails(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "agy")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GEMINI_API_KEY", "")
+	a := &Agent{
+		cmd:       script,
+		activeIdx: 0,
+		providers: []core.ProviderConfig{{Name: "p", Models: []core.ModelOption{{Name: "model-old"}}}},
+	}
+	got := a.AvailableModels(context.Background())
+	if len(got) != 1 || got[0].Name != "model-old" {
+		t.Fatalf("AvailableModels = %+v, want configured model-old", got)
+	}
+}
+
 func TestReasoningEffort(t *testing.T) {
 	script := writeFakeAgy(t, "  --effort <low|medium|high>  Reasoning effort\n", "")
 	a := &Agent{cmd: script, activeIdx: -1}
