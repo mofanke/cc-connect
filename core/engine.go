@@ -11941,7 +11941,7 @@ func (e *Engine) cmdSwitch(p Platform, msg *Message, args []string) {
 				e.reply(p, msg.ReplyCtx, failure)
 				return
 			}
-			e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgSwitchSuccess, matched.Summary, matched.ID, matched.MessageCount))
+			e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgSwitchSuccess, matched.Summary, matched.ID, matched.MessageCount)+"\n\n"+e.privateSessionText(agent, sessions, laneKey, matched.ID, 5, false))
 			return
 		}
 	}
@@ -11963,7 +11963,11 @@ func (e *Engine) cmdSwitch(p Platform, msg *Message, args []string) {
 		// Same ordering as the agent-session path below: a failed switch must
 		// not tear down the interaction that is still running in this chat.
 		e.cleanupInteractiveStateAfterSwitch(interactiveKey)
-		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgSwitchSuccess, matched.Summary, localID, matched.MessageCount))
+		message := e.i18n.Tf(MsgSwitchSuccess, matched.Summary, localID, matched.MessageCount)
+		if projectScope {
+			message += "\n\n" + e.privateSessionText(agent, sessions, laneKey, matched.ID, 5, false)
+		}
+		e.reply(p, msg.ReplyCtx, message)
 		return
 	}
 
@@ -12000,8 +12004,11 @@ func (e *Engine) cmdSwitch(p Platform, msg *Message, args []string) {
 	if displayName == "" {
 		displayName = matched.Summary
 	}
-	e.reply(p, msg.ReplyCtx,
-		e.i18n.Tf(MsgSwitchSuccess, displayName, shortID, matched.MessageCount))
+	message := e.i18n.Tf(MsgSwitchSuccess, displayName, shortID, matched.MessageCount)
+	if projectScope {
+		message += "\n\n" + e.privateSessionText(agent, sessions, laneKey, matched.ID, 5, false)
+	}
+	e.reply(p, msg.ReplyCtx, message)
 }
 
 // matchSession resolves a user query to an agent session. Priority:
@@ -18283,6 +18290,31 @@ func (e *Engine) handleCardNavWithPlatform(source Platform, action, sessionKey, 
 		agent, _ := e.sessionContextForKey(sessionKey)
 		projectScope = e.mayReusePrivateSession(source, agent, sessionKey, userID)
 	}
+	if cmd == "/switch" && projectScope {
+		fields := strings.Fields(args)
+		if len(fields) >= 2 {
+			action := fields[0]
+			read := prefix == "nav" && (action == "p" || action == "a" || action == "h") && len(fields) == 2
+			write := prefix == "act" && ((action == "s" || action == "m") && len(fields) == 2 || action == "c" && len(fields) == 3)
+			if read || write {
+				agent, sessions := e.sessionContextForKey(sessionKey)
+				options, err := e.listCommandSessions(agent, sessions, sessionKey, true)
+				if err != nil {
+					return e.simpleCard("/switch", "red", e.i18n.Tf(MsgError, err))
+				}
+				entry, _ := matchSessionPicker(options, sessions, fields[1])
+				if entry == nil {
+					return e.simpleCard("/switch", "red", e.i18n.Tf(MsgSwitchNoMatch, fields[1]))
+				}
+				ticket := ""
+				if action == "c" {
+					ticket = fields[2]
+				}
+				return e.privateSessionCard(agent, sessions, sessionKey, *entry, action, ticket)
+			}
+		}
+	}
+
 	if prefix == "act" {
 		if cmd == "/switch" && projectScope && args != "" {
 			agent, sessions := e.sessionContextForKey(sessionKey)
@@ -19556,11 +19588,17 @@ func (e *Engine) renderListCard(sessionKey string, page int, projectScope ...boo
 		if s.ID == activeAgentID && activeAgentID != "" || s.ID == localSessionPrefix+activeSession.ID {
 			btnType = "primary"
 		}
+		action := "act:/switch "
+		button := fmt.Sprintf("#%d", i+1)
+		if len(projectScope) > 0 && projectScope[0] {
+			action = "nav:/switch p "
+			button = e.i18n.T(MsgPrivateSessionPreview)
+		}
 		cb.ListItemBtn(
 			e.i18n.Tf(MsgListItem, marker, i+1, displayName, s.MessageCount, s.ModifiedAt.Format("01-02 15:04")),
-			fmt.Sprintf("#%d", i+1),
+			button,
 			btnType,
-			"act:/switch "+sessionPickerQuery(sessions, s.ID),
+			action+sessionPickerQuery(sessions, s.ID),
 		)
 	}
 

@@ -390,6 +390,10 @@ func getSessionHistory(sessionID, codexHome string, limit int, extraPrefixes ...
 	if len(extraPrefixes) > 0 {
 		prefixes = extraPrefixes[0]
 	}
+	return loadSessionHistory(sessionID, codexHome, limit, prefixes, "")
+}
+
+func loadSessionHistory(sessionID, codexHome string, limit int, prefixes []string, view string) ([]core.HistoryEntry, error) {
 	path := findSessionFile(sessionID, codexHome)
 	if path == "" {
 		return nil, fmt.Errorf("session file not found for %s", sessionID)
@@ -400,7 +404,7 @@ func getSessionHistory(sessionID, codexHome string, limit int, extraPrefixes ...
 		return nil, err
 	}
 	defer f.Close()
-	entries, err := readCodexSessionHistory(f, limit, prefixes)
+	entries, err := scanSessionHistory(f, limit, prefixes, view)
 	if err != nil {
 		return nil, fmt.Errorf("codex: scan session history %s: %w", path, err)
 	}
@@ -412,6 +416,10 @@ func readCodexSessionHistory(r io.Reader, limit int, extraPrefixes ...[]string) 
 	if len(extraPrefixes) > 0 {
 		prefixes = extraPrefixes[0]
 	}
+	return scanSessionHistory(r, limit, prefixes, "")
+}
+
+func scanSessionHistory(r io.Reader, limit int, prefixes []string, view string) ([]core.HistoryEntry, error) {
 	var entries []core.HistoryEntry
 
 	scanner := bufio.NewScanner(r)
@@ -439,6 +447,8 @@ func readCodexSessionHistory(r io.Reader, limit int, extraPrefixes ...[]string) 
 			Role    string `json:"role"`
 			Type    string `json:"type"`
 			Text    string `json:"text"`
+			Phase   string `json:"phase"`
+			Name    string `json:"name"`
 			Content []struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
@@ -451,7 +461,9 @@ func readCodexSessionHistory(r io.Reader, limit int, extraPrefixes ...[]string) 
 		ts := parseCodexTimestamp(raw.Timestamp)
 
 		switch {
-		case item.Role == "user" && len(item.Content) > 0:
+		case view == "activity" && (item.Type == "function_call" || item.Type == "custom_tool_call") && item.Name != "":
+			entries = append(entries, core.HistoryEntry{Role: "tool", Content: item.Name, Timestamp: ts})
+		case item.Role == "user" && view != "activity" && len(item.Content) > 0:
 			for _, c := range item.Content {
 				if c.Type == "input_text" && c.Text != "" && isUserPrompt(c.Text, prefixes) {
 					entries = append(entries, core.HistoryEntry{
@@ -460,6 +472,9 @@ func readCodexSessionHistory(r io.Reader, limit int, extraPrefixes ...[]string) 
 				}
 			}
 		case item.Role == "assistant" && len(item.Content) > 0:
+			if view == "chat" && item.Phase != "" && item.Phase != "final_answer" || view == "activity" && item.Phase != "commentary" {
+				continue
+			}
 			for _, c := range item.Content {
 				if c.Type == "output_text" && c.Text != "" {
 					entries = append(entries, core.HistoryEntry{

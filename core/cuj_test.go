@@ -4277,3 +4277,74 @@ func TestCUJ_B21_AdminPrivateTakeoverInterruptsOnlyOnExplicitRequest(t *testing.
 	send(topic, "owner", "/history 10")
 	waitForReply("continue after takeover")
 }
+
+type cujPrivatePreviewAgent struct {
+	cujPrivateSessionAgent
+	writerTicket string
+	stops        int
+}
+
+func (a *cujPrivatePreviewAgent) PrivateSessionWriterBusy(string) (bool, error) {
+	return a.writerTicket != "", nil
+}
+
+func (a *cujPrivatePreviewAgent) PrivateSessionWriterImpact(string) (string, int, error) {
+	return a.writerTicket, 3, nil
+}
+
+func (a *cujPrivatePreviewAgent) StopPrivateSessionWriter(_ context.Context, _ string, ticket string) error {
+	if ticket == "" || ticket != a.writerTicket {
+		return errors.New("writer changed")
+	}
+	a.stops++
+	a.writerTicket = ""
+	return nil
+}
+
+func (*cujPrivatePreviewAgent) PrivateSessionHistory(_ context.Context, _ string, _ int, activity bool) ([]HistoryEntry, error) {
+	if activity {
+		return []HistoryEntry{{Role: "tool", Content: "activity detail"}}, nil
+	}
+	return []HistoryEntry{{Role: "assistant", Content: "original answer"}}, nil
+}
+
+func TestCUJ_B22_PrivateSessionPreviewAndWriterConfirmation(t *testing.T) {
+	p := &cujPrivateSessionPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}}
+	a := &cujPrivatePreviewAgent{writerTicket: "old-writer"}
+	e := NewEngine("test", a, []Platform{p}, t.TempDir()+"/sessions.json", LangEnglish)
+	e.SetAdminFrom("admin")
+	registerCUJEngineCleanup(t, e)
+	const key = "test:private:admin"
+	callback := func(action, actor string) string {
+		t.Helper()
+		card := e.handleCardNavWithPlatform(p, action, key, actor)
+		if card == nil {
+			t.Fatalf("callback %q returned no card", action)
+		}
+		return card.RenderText()
+	}
+	ref := sessionPickerQuery(e.sessions, "local")
+	preview := callback("nav:/switch p "+ref, "admin")
+	if !strings.Contains(preview, "original answer") || strings.Contains(preview, "activity detail") || a.stops != 0 {
+		t.Fatalf("unexpected preview %q", preview)
+	}
+	if activity := callback("nav:/switch a "+ref, "admin"); !strings.Contains(activity, "activity detail") {
+		t.Fatalf("activity cannot be opened: %q", activity)
+	}
+	if confirm := callback("act:/switch s "+ref, "admin"); !strings.Contains(confirm, "3 open sessions") || a.stops != 0 {
+		t.Fatalf("confirmation missing impact or stopped too early: %q", confirm)
+	}
+	a.writerTicket = "new-writer"
+	action := "act:/switch c " + ref + " "
+	if stale := callback(action+"old-writer", "admin"); !strings.Contains(stale, e.i18n.T(MsgPrivateSessionStopChanged)) || a.stops != 0 {
+		t.Fatalf("stale confirmation was not rejected: %q", stale)
+	}
+	callback(action+"new-writer", "member")
+	if a.stops != 0 {
+		t.Fatal("non-administrator stopped the external writer")
+	}
+	callback("act:/switch s "+ref, "admin")
+	if result := callback(action+"new-writer", "admin"); !strings.Contains(result, "original answer") || a.stops != 1 {
+		t.Fatalf("switch did not follow writer release and display history: %q", result)
+	}
+}
