@@ -24,14 +24,24 @@ func (p *interactivePlatform) ReplyCard(ctx context.Context, rctx any, card *cor
 		return fmt.Errorf("%s: invalid reply context type %T", p.tag(), rctx)
 	}
 
-	cardJSON := p.renderOutgoingCard(card, rc)
-	if !p.shouldUseThreadOrReplyAPI(rc) {
-		if rc.chatID == "" {
+	pages, err := historyCardPages(card, rc.sessionKey)
+	if err != nil {
+		return err
+	}
+	for _, page := range pages {
+		cardJSON := p.renderOutgoingCard(page, rc)
+		if p.shouldUseThreadOrReplyAPI(rc) {
+			err = p.replyMessage(ctx, rc, larkim.MsgTypeInteractive, cardJSON)
+		} else if rc.chatID != "" {
+			err = p.createMessage(ctx, rc.chatID, rc.receiveIDType, larkim.MsgTypeInteractive, cardJSON, "send card")
+		} else {
 			return fmt.Errorf("%s: chatID is empty, cannot send card", p.tag())
 		}
-		return p.createMessage(ctx, rc.chatID, rc.receiveIDType, larkim.MsgTypeInteractive, cardJSON, "send card")
+		if err != nil {
+			return err
+		}
 	}
-	return p.replyMessage(ctx, rc, larkim.MsgTypeInteractive, cardJSON)
+	return nil
 }
 
 // SendCard sends a structured card as a new message to the chat.
@@ -48,8 +58,17 @@ func (p *interactivePlatform) SendCard(ctx context.Context, rctx any, card *core
 		return p.ReplyCard(ctx, rctx, card)
 	}
 
-	cardJSON := renderCard(card, rc.sessionKey)
-	return p.createMessage(ctx, rc.chatID, rc.receiveIDType, larkim.MsgTypeInteractive, cardJSON, "send card")
+	pages, err := historyCardPages(card, rc.sessionKey)
+	if err != nil {
+		return err
+	}
+	for _, page := range pages {
+		if err := p.createMessage(ctx, rc.chatID, rc.receiveIDType, larkim.MsgTypeInteractive,
+			renderCard(page, rc.sessionKey), "send card"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (p *interactivePlatform) renderOutgoingCard(card *core.Card, rc replyContext) string {
@@ -74,10 +93,13 @@ func (p *interactivePlatform) RefreshCard(ctx context.Context, sessionKey string
 	msgID := p.cardActionMsgIDs[sessionKey]
 	p.cardActionMsgMu.Unlock()
 
+	return p.refreshCardMessage(ctx, msgID, sessionKey, card)
+}
+
+func (p *interactivePlatform) refreshCardMessage(ctx context.Context, msgID, sessionKey string, card *core.Card) error {
 	if msgID == "" {
 		return fmt.Errorf("%s: no tracked card messageID for session %q", p.tag(), sessionKey)
 	}
-
 	cardJSON := renderCard(card, sessionKey)
 	req := larkim.NewPatchMessageReqBuilder().
 		MessageId(msgID).

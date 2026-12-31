@@ -1353,6 +1353,7 @@ func (p *Platform) onCardAction(event *callback.CardActionTriggerEvent) (*callba
 			nav = func(action, key string) *core.Card { return h(action, key, userID) }
 		}
 		if nav != nil {
+			cardContext := replyContext{messageID: messageID, chatID: chatID, sessionKey: sessionKey}
 			done := make(chan *core.Card, 1)
 			go func() {
 				done <- nav(actionVal, sessionKey)
@@ -1361,6 +1362,16 @@ func (p *Platform) onCardAction(event *callback.CardActionTriggerEvent) (*callba
 			select {
 			case card := <-done:
 				if card != nil {
+					if card.PaginateMarkdown {
+						pages, err := historyCardPages(card, sessionKey)
+						if err != nil {
+							return nil, err
+						}
+						if len(pages) > 1 {
+							go p.finishHistoryCardAction(cardContext, pages)
+							return nil, nil
+						}
+					}
 					return &callback.CardActionTriggerResponse{
 						Card: &callback.Card{
 							Type: "raw",
@@ -1372,6 +1383,15 @@ func (p *Platform) onCardAction(event *callback.CardActionTriggerEvent) (*callba
 				go func() {
 					card := <-done
 					if card == nil {
+						return
+					}
+					if card.PaginateMarkdown {
+						pages, err := historyCardPages(card, sessionKey)
+						if err != nil {
+							slog.Warn(p.tag()+": prepare history cards failed", "error", err)
+							return
+						}
+						p.finishHistoryCardAction(cardContext, pages)
 						return
 					}
 					if refresher, ok := p.self.(core.CardRefresher); ok {

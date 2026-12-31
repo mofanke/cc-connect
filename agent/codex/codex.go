@@ -705,6 +705,19 @@ func (a *Agent) ListSessions(_ context.Context) ([]core.AgentSessionInfo, error)
 	return listCodexSessions(workDir, codexHome, ignorePrefixes)
 }
 
+// PrivateSessionHistory returns dialogue or activity for a selected session.
+func (a *Agent) PrivateSessionHistory(_ context.Context, sessionID string, limit int, activity bool) ([]core.HistoryEntry, error) {
+	a.mu.RLock()
+	codexHome := a.codexHome
+	prefixes := append([]string(nil), a.ignoreSessionPrefixes...)
+	a.mu.RUnlock()
+	view := "chat"
+	if activity {
+		view = "activity"
+	}
+	return loadSessionHistory(sessionID, codexHome, limit, prefixes, view)
+}
+
 func (a *Agent) GetSessionHistory(_ context.Context, sessionID string, limit int) ([]core.HistoryEntry, error) {
 	a.mu.RLock()
 	codexHome := a.codexHome

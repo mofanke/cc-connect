@@ -213,6 +213,14 @@ const (
 	MsgAgentTurnReleaseReset       MsgKey = "agent_turn_release_reset"
 	MsgNoExecution                 MsgKey = "no_execution"
 	MsgPreviousProcessing          MsgKey = "previous_processing"
+	MsgPrivateSessionPreview       MsgKey = "private_session_preview"
+	MsgPrivateSessionSelect        MsgKey = "private_session_select"
+	MsgPrivateSessionActivity      MsgKey = "private_session_activity"
+	MsgPrivateSessionSelected      MsgKey = "private_session_selected"
+	MsgPrivateSessionMore          MsgKey = "private_session_more"
+	MsgPrivateSessionStop          MsgKey = "private_session_stop"
+	MsgPrivateSessionStopImpact    MsgKey = "private_session_stop_impact"
+	MsgPrivateSessionStopChanged   MsgKey = "private_session_stop_changed"
 	MsgSharedSessionBusy           MsgKey = "shared_session_busy"
 	MsgSessionTakeoverUsage        MsgKey = "session_takeover_usage"
 	MsgQueueFull                   MsgKey = "queue_full"
@@ -1163,6 +1171,62 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "⏳ 上一個請求仍在處理中。使用 `/ps <訊息>` 可向正在執行的任務追加補充資訊。",
 		LangJapanese:           "⏳ 前のリクエストを処理中です。`/ps <メッセージ>` で実行中のタスクに補足情報を送れます。",
 		LangSpanish:            "⏳ La solicitud anterior aún se está procesando. Use `/ps <mensaje>` para enviar un P.S. a la tarea en curso.",
+	},
+	MsgPrivateSessionPreview: {
+		LangEnglish:            "Preview",
+		LangChinese:            "预览",
+		LangTraditionalChinese: "預覽",
+		LangJapanese:           "プレビュー",
+		LangSpanish:            "Vista previa",
+	},
+	MsgPrivateSessionSelect: {
+		LangEnglish:            "Switch to this session",
+		LangChinese:            "切换到此会话",
+		LangTraditionalChinese: "切換到此會話",
+		LangJapanese:           "このセッションに切り替える",
+		LangSpanish:            "Cambiar a esta sesión",
+	},
+	MsgPrivateSessionActivity: {
+		LangEnglish:            "Show activity",
+		LangChinese:            "查看过程与工具",
+		LangTraditionalChinese: "查看過程與工具",
+		LangJapanese:           "作業とツールを表示",
+		LangSpanish:            "Ver actividad y herramientas",
+	},
+	MsgPrivateSessionSelected: {
+		LangEnglish:            "Session switched",
+		LangChinese:            "已切换会话",
+		LangTraditionalChinese: "已切換會話",
+		LangJapanese:           "セッションを切り替えました",
+		LangSpanish:            "Sesión cambiada",
+	},
+	MsgPrivateSessionMore: {
+		LangEnglish:            "More history",
+		LangChinese:            "查看更多历史",
+		LangTraditionalChinese: "查看更多歷史",
+		LangJapanese:           "履歴をさらに表示",
+		LangSpanish:            "Ver más historial",
+	},
+	MsgPrivateSessionStop: {
+		LangEnglish:            "Stop and switch",
+		LangChinese:            "停止并切换",
+		LangTraditionalChinese: "停止並切換",
+		LangJapanese:           "停止して切り替える",
+		LangSpanish:            "Detener y cambiar",
+	},
+	MsgPrivateSessionStopImpact: {
+		LangEnglish:            "Stopping the standalone Codex process will release %d open sessions in this Codex home. Any work running in that process will stop.",
+		LangChinese:            "结束这个独立 Codex 进程会释放此 Codex 目录里已打开的 %d 条会话，并中断该进程正在运行的任务。",
+		LangTraditionalChinese: "結束這個獨立 Codex 程序會釋放此 Codex 目錄裡已開啟的 %d 條會話，並中斷該程序正在執行的任務。",
+		LangJapanese:           "独立した Codex プロセスを停止すると、この Codex ホームで開いている %d 件のセッションが解放され、実行中の作業も停止します。",
+		LangSpanish:            "Al detener el proceso independiente de Codex, se liberarán %d sesiones abiertas en este directorio y se detendrán sus tareas activas.",
+	},
+	MsgPrivateSessionStopChanged: {
+		LangEnglish:            "The writer changed or did not release the session. Open the preview again to check its current status.",
+		LangChinese:            "占用进程有变化，或会话尚未释放。请重新打开预览查看当前状态。",
+		LangTraditionalChinese: "佔用程序有變化，或會話尚未釋放。請重新開啟預覽查看目前狀態。",
+		LangJapanese:           "書き込みプロセスが変わったか、セッションがまだ解放されていません。プレビューを開き直して状態を確認してください。",
+		LangSpanish:            "El proceso cambió o todavía no liberó la sesión. Vuelve a abrir la vista previa para comprobar su estado.",
 	},
 	MsgSharedSessionBusy: {
 		LangEnglish:            "This conversation is still open elsewhere. Stop the active session there, then try again.",

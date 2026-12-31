@@ -11,6 +11,8 @@ import (
 type Card struct {
 	Header   *CardHeader
 	Elements []CardElement
+	// PaginateMarkdown allows capable adapters to send a long body in multiple cards.
+	PaginateMarkdown bool `json:"-"`
 	// QuestionRequesterID is the authenticated requester of a pending question.
 	// Card adapters may use it to notify the requester on initial delivery.
 	QuestionRequesterID string `json:"-"`
@@ -139,6 +141,12 @@ func (b *CardBuilder) Markdown(content string) *CardBuilder {
 		b.card.Elements = append(b.card.Elements, CardMarkdown{Content: content})
 	}
 	return b
+}
+
+// PaginatedMarkdown appends a body that may span multiple messages.
+func (b *CardBuilder) PaginatedMarkdown(content string) *CardBuilder {
+	b.card.PaginateMarkdown = true
+	return b.Markdown(content)
 }
 
 // Markdownf appends a formatted markdown text element.
