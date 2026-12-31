@@ -675,6 +675,7 @@ func (h *typingStopHandle) Stop() {
 
 // interactiveState tracks a running interactive agent session and its permission state.
 type interactiveState struct {
+	sharedWriter           bool       // release this transcript for other entrances after the turn
 	goalMu                 sync.Mutex // serializes explicit native-goal commands
 	goalSessionStore       *SessionManager
 	agentSession           AgentSession
@@ -4049,7 +4050,7 @@ func (e *Engine) processMessage(p Platform, msg *Message) {
 		// Unrecognized slash command — fall through to agent as normal message
 	}
 
-	if !e.activeSessionOwned(sessions, laneKey) {
+	if !e.activeSessionAccessible(agent, sessions, laneKey, e.mayReusePrivateSession(p, agent, laneKey, msg.UserID)) {
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSessionOwnershipUnknown))
 		return
 	}
@@ -5542,7 +5543,14 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if agent != e.agent {
 		agentOverride = agent
 	}
-	state := e.getOrCreateInteractiveStateWith(interactiveKey, p, msg.ReplyCtx, session, sessions, agentOverride, ccSessionKey, sessionOwnerKey)
+	reusable, canReuse := agent.(privateSessionReuseAgent)
+	sharedWriter := canReuse && reusable.SupportsPrivateSessionReuse() && sessions.sharedAgentSession(session.GetAgentSessionID())
+	if sharedWriter && !e.prepareSharedSessionTurn(sessions, session, interactiveKey) {
+		e.taskStatuses.Transition(msg.SessionKey, msg.MessageID, TaskFailed)
+		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedSessionBusy))
+		return
+	}
+	state := e.getOrCreateInteractiveStateWithResumePolicy(interactiveKey, p, msg.ReplyCtx, session, sessions, agentOverride, ccSessionKey, sessionOwnerKey, !sharedWriter)
 	if state == nil {
 		e.taskStatuses.Transition(msg.SessionKey, msg.MessageID, TaskFailed)
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgMessageDiscardedBySessionReset))
@@ -5571,19 +5579,11 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	state.laneID = laneID
 	state.baseSessionKey = msg.SessionKey
 	state.currentQuestion = truncateLaneQuestion(msg.Content)
+	state.sharedWriter = sharedWriter
 	state.completionDelivered = false
 	state.stoppedByUser = false
 	state.mu.Unlock()
 	state.background.Store(laneBackground)
-
-	// Persist only accepted messages. A turn retired during startup must not
-	// leave an unanswered user entry in the old transcript. Save asynchronously
-	// so disk I/O (fsync) does not block the critical path from user input to
-	// agent.Send; SaveAsync serializes the snapshot-and-rename under the
-	// manager's save lock, so a background write can never land after (and
-	// revert) a newer snapshot.
-	session.AddHistoryWithMsgID("user", msg.Content, msg.MessageID)
-	sessions.SaveAsync()
 
 	// Set workspaceDir on the state for idle reaper identification
 	if workspaceDir != "" {
@@ -5612,10 +5612,17 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	defer stopRecallMonitor()
 
 	if state.agentSession == nil {
-		// This turn is in local history but never reached the agent.
+		if !sharedWriter && !errors.Is(state.startErr, ErrAgentSessionBusy) {
+			session.AddHistoryWithMsgID("user", msg.Content, msg.MessageID)
+			sessions.SaveAsync()
+		}
+		// This turn never reached the agent.
 		session.ClearAgentPrompt()
 		e.taskStatuses.Transition(msg.SessionKey, msg.MessageID, TaskFailed)
 		message := e.i18n.T(MsgFailedToStartAgentSession)
+		if errors.Is(state.startErr, ErrAgentSessionBusy) {
+			message = e.i18n.T(MsgSharedSessionBusy)
+		}
 		var userErr UserFacingError
 		if errors.As(state.startErr, &userErr) {
 			if guidance := userErr.UserMessage(); guidance != "" {
@@ -5631,6 +5638,15 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		e.notifyDroppedQueuedMessages(state, fmt.Errorf("failed to start agent session"))
 		return
 	}
+	// Persist only accepted messages. A turn retired during startup must not
+	// leave an unanswered user entry in the old transcript. Save asynchronously
+	// so disk I/O (fsync) does not block the critical path from user input to
+	// agent.Send; SaveAsync serializes the snapshot-and-rename under the
+	// manager's save lock, so a background write can never land after (and
+	// revert) a newer snapshot.
+	session.AddHistoryWithMsgID("user", msg.Content, msg.MessageID)
+	sessions.SaveAsync()
+
 	e.cancelAgentSessionIdleClose(state)
 	e.taskStatuses.Transition(msg.SessionKey, msg.MessageID, TaskRunning)
 
@@ -6186,7 +6202,7 @@ func (e *Engine) getOrCreateInteractiveStateWithResumePolicy(sessionKey string, 
 	startElapsed := time.Since(startAt)
 	if err != nil {
 		// If resume/continue failed, try a fresh session as fallback.
-		if startSessionID != "" && allowFresh {
+		if startSessionID != "" && allowFresh && !errors.Is(err, ErrAgentSessionBusy) {
 			slog.Error("session resume failed, falling back to fresh session",
 				"session_key", sessionKey, "failed_session_id", startSessionID,
 				"error", err, "elapsed", startElapsed)
@@ -11731,12 +11747,27 @@ const localSessionPrefix = "local-session:"
 
 // listCommandSessions includes named sessions created by /new before the agent
 // has produced a transcript. The agent cannot list those sessions yet.
-func (e *Engine) listCommandSessions(agent Agent, sessions *SessionManager, sessionKey string) ([]AgentSessionInfo, error) {
+func (e *Engine) listCommandSessions(agent Agent, sessions *SessionManager, sessionKey string, projectScope ...bool) ([]AgentSessionInfo, error) {
 	agentSessions, err := agent.ListSessions(e.ctx)
 	if err != nil {
 		return nil, err
 	}
-	agentSessions = e.applySessionFilter(agentSessions, sessions, sessionKey)
+	if len(projectScope) == 0 || !projectScope[0] {
+		agentSessions = e.applySessionFilter(agentSessions, sessions, sessionKey)
+	} else {
+		cwd, err := filepath.Abs(agent.(privateSessionReuseAgent).GetWorkDir())
+		if err != nil {
+			return nil, fmt.Errorf("resolve session listing directory: %w", err)
+		}
+		owned := sessions.OwnedAgentSessionIDs(sessionKey)
+		scoped := make([]AgentSessionInfo, 0, len(agentSessions))
+		for _, session := range agentSessions {
+			if _, isOwned := owned[session.ID]; isOwned || session.WorkDir == cwd {
+				scoped = append(scoped, session)
+			}
+		}
+		agentSessions = scoped
+	}
 	hidden := sessions.HiddenAgentSessionIDs()
 	visible := agentSessions[:0]
 	for _, s := range agentSessions {
@@ -11774,8 +11805,9 @@ func (e *Engine) cmdList(p Platform, msg *Message, args []string) {
 		return
 	}
 
+	projectScope := e.mayReusePrivateSession(p, agent, e.messageLaneKey(msg), msg.UserID)
 	if !supportsCards(p) {
-		agentSessions, err := e.listCommandSessions(agent, sessions, e.messageLaneKey(msg))
+		agentSessions, err := e.listCommandSessions(agent, sessions, e.messageLaneKey(msg), projectScope)
 		if err != nil {
 			e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgListError), err))
 			return
@@ -11850,7 +11882,7 @@ func (e *Engine) cmdList(p Platform, msg *Message, args []string) {
 			page = n
 		}
 	}
-	card, err := e.renderListCard(e.messageLaneKey(msg), page)
+	card, err := e.renderListCard(e.messageLaneKey(msg), page, projectScope)
 	if err != nil {
 		e.reply(p, msg.ReplyCtx, err.Error())
 		return
@@ -11863,6 +11895,10 @@ func (e *Engine) cmdSwitch(p Platform, msg *Message, args []string) {
 		e.reply(p, msg.ReplyCtx, "Usage: /switch <number | id_prefix | name>")
 		return
 	}
+	takeover := args[0] == "--takeover"
+	if takeover {
+		args = args[1:]
+	}
 	query := strings.TrimSpace(strings.Join(args, " "))
 
 	slog.Info("cmdSwitch: listing agent sessions", "session_key", msg.SessionKey)
@@ -11871,7 +11907,12 @@ func (e *Engine) cmdSwitch(p Platform, msg *Message, args []string) {
 		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgWsResolutionError, err))
 		return
 	}
-	agentSessions, err := e.listCommandSessions(agent, sessions, e.messageLaneKey(msg))
+	projectScope := e.mayReusePrivateSession(p, agent, e.messageLaneKey(msg), msg.UserID)
+	if takeover && (!projectScope || query == "") {
+		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSessionTakeoverUsage))
+		return
+	}
+	agentSessions, err := e.listCommandSessions(agent, sessions, e.messageLaneKey(msg), projectScope)
 	if err != nil {
 		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgError, err))
 		return
@@ -11881,9 +11922,30 @@ func (e *Engine) cmdSwitch(p Platform, msg *Message, args []string) {
 		e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgSwitchNoMatch), query))
 		return
 	}
-	// Defense in depth: even if the list filter missed it, never attach the
-	// foreground lane to an agent transcript owned by another /bg lane.
 	laneKey := e.messageLaneKey(msg)
+	local := strings.HasPrefix(matched.ID, localSessionPrefix)
+	if takeover {
+		cwd, cwdErr := filepath.Abs(agent.(privateSessionReuseAgent).GetWorkDir())
+		if local || cwdErr != nil || matched.WorkDir != cwd {
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSessionTakeoverUsage))
+			return
+		}
+		if !e.stopManagedSessionWriter(sessions, matched.ID, interactiveKey) || e.privateSessionWriterBusy(agent, sessions, matched.ID) {
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSharedSessionBusy))
+			return
+		}
+	}
+	if projectScope && !local {
+		if _, owned := sessions.OwnedAgentSessionIDs(laneKey)[matched.ID]; !owned {
+			if failure := e.switchToBorrowedSession(agent, sessions, laneKey, *matched); failure != "" {
+				e.reply(p, msg.ReplyCtx, failure)
+				return
+			}
+			e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgSwitchSuccess, matched.Summary, matched.ID, matched.MessageCount))
+			return
+		}
+	}
+	// Guard normal switches into a different background lane.
 	if owners := sessions.AgentSessionOwners(); owners != nil {
 		if owner := owners[matched.ID]; owner != "" && owner != laneKey &&
 			BaseKeyForLaneKey(owner) == BaseKeyForLaneKey(laneKey) {
@@ -13378,14 +13440,15 @@ func (e *Engine) cmdName(p Platform, msg *Message, args []string) {
 }
 
 func (e *Engine) cmdCurrent(p Platform, msg *Message) {
+	agent, sessions, _, err := e.commandContext(p, msg)
+	if err != nil {
+		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgWsResolutionError, err))
+		return
+	}
+	laneKey := e.messageLaneKey(msg)
+	privateReuse := e.mayReusePrivateSession(p, agent, laneKey, msg.UserID)
 	if !supportsCards(p) {
-		agent, sessions, _, err := e.commandContext(p, msg)
-		if err != nil {
-			e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgWsResolutionError, err))
-			return
-		}
-		laneKey := e.messageLaneKey(msg)
-		if !e.activeSessionOwned(sessions, laneKey) {
+		if !e.activeSessionAccessible(agent, sessions, laneKey, privateReuse) {
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSessionOwnershipUnknown))
 			return
 		}
@@ -13395,7 +13458,7 @@ func (e *Engine) cmdCurrent(p Platform, msg *Message) {
 			agentID = e.i18n.T(MsgSessionNotStarted)
 		}
 		displayName := e.currentSessionDisplayName(agent, sessions, agentID)
-		text := fmt.Sprintf(e.i18n.T(MsgCurrentSession), displayName, agentID, len(s.History))
+		text := fmt.Sprintf(e.i18n.T(MsgCurrentSession), displayName, agentID, s.HistoryLen())
 		if hint := e.recoveryHint(msg.UserID); hint != "" {
 			text += "\n\n" + hint
 		}
@@ -13403,7 +13466,7 @@ func (e *Engine) cmdCurrent(p Platform, msg *Message) {
 		return
 	}
 
-	e.replyWithCard(p, msg.ReplyCtx, e.renderCurrentCard(e.messageLaneKey(msg), msg.UserID))
+	e.replyWithCard(p, msg.ReplyCtx, e.renderCurrentCard(laneKey, msg.UserID, privateReuse))
 }
 
 func (e *Engine) cmdStatus(p Platform, msg *Message) {
@@ -13413,7 +13476,8 @@ func (e *Engine) cmdStatus(p Platform, msg *Message) {
 			e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgWsResolutionError, err))
 			return
 		}
-		if !e.activeSessionOwned(sessions, e.messageLaneKey(msg)) {
+		laneKey := e.messageLaneKey(msg)
+		if !e.activeSessionAccessible(agent, sessions, laneKey, e.mayReusePrivateSession(p, agent, laneKey, msg.UserID)) {
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSessionOwnershipUnknown))
 			return
 		}
@@ -13858,8 +13922,8 @@ func (e *Engine) simpleCard(title, color, content string) *Card {
 }
 
 // renderListCardSafe wraps renderListCard and returns an error card on failure.
-func (e *Engine) renderListCardSafe(sessionKey string, page int) *Card {
-	card, err := e.renderListCard(sessionKey, page)
+func (e *Engine) renderListCardSafe(sessionKey string, page int, projectScope ...bool) *Card {
+	card, err := e.renderListCard(sessionKey, page, projectScope...)
 	if err != nil {
 		agent, _ := e.sessionContextForKey(sessionKey)
 		return e.simpleCard(e.i18n.Tf(MsgCardTitleSessions, agent.Name(), 0), "red", err.Error())
@@ -13887,7 +13951,8 @@ func (e *Engine) renderStatusCardForActor(sessionKey, displayUserID, actorID str
 	// Cron jobs and task records are stored under the platform chat key, not
 	// the lane bucket; only Session/AgentSession lookups use the lane key.
 	chatKey := BaseKeyForLaneKey(sessionKey)
-	if !e.activeSessionOwned(sessions, sessionKey) {
+	privateReuse := e.mayReusePrivateSession(e.platformForSessionKey(sessionKey), agent, sessionKey, actorID)
+	if !e.activeSessionAccessible(agent, sessions, sessionKey, privateReuse) {
 		return e.simpleCard(e.i18n.T(MsgCardTitleCurrentSession), "red", e.i18n.T(MsgSessionOwnershipUnknown))
 	}
 	platNames := make([]string, len(e.platforms))
@@ -14076,42 +14141,34 @@ func cronTimeFormat(t, now time.Time) string {
 }
 
 func (e *Engine) cmdHistory(p Platform, msg *Message, args []string) {
-	if len(args) == 0 && supportsCards(p) {
-		e.replyWithCard(p, msg.ReplyCtx, e.renderHistoryCard(e.messageLaneKey(msg)))
-		return
-	}
-	if len(args) == 0 {
-		args = []string{"10"}
-	}
-
 	agent, sessions, _, err := e.commandContext(p, msg)
 	if err != nil {
 		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgWsResolutionError, err))
 		return
 	}
 	laneKey := e.messageLaneKey(msg)
-	if !e.activeSessionOwned(sessions, laneKey) {
+	privateReuse := e.mayReusePrivateSession(p, agent, laneKey, msg.UserID)
+	if len(args) == 0 && supportsCards(p) {
+		e.replyWithCard(p, msg.ReplyCtx, e.renderHistoryCard(laneKey, privateReuse))
+		return
+	}
+	if !e.activeSessionAccessible(agent, sessions, laneKey, privateReuse) {
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSessionOwnershipUnknown))
 		return
 	}
 	s := sessions.GetOrCreateActive(laneKey)
 	n := 10
-	if v, err := strconv.Atoi(args[0]); err == nil && v > 0 {
-		n = v
+	if len(args) > 0 {
+		if v, err := strconv.Atoi(args[0]); err == nil && v > 0 {
+			n = v
+		}
 	}
 
-	entries := s.GetHistory(n)
-	agentSID := s.GetAgentSessionID()
-	if len(entries) == 0 && agentSID != "" {
-		if hp, ok := agent.(HistoryProvider); ok {
-			agentEntries, err := hp.GetSessionHistory(e.ctx, agentSID, n)
-			if err != nil {
-				slog.Warn("history: agent transcript read failed", "session_id", agentSID, "error", err)
-				e.reply(p, msg.ReplyCtx, e.i18n.T(MsgHistoryReadFailed))
-				return
-			}
-			entries = agentEntries
-		}
+	entries, err := e.sessionHistory(agent, sessions, s, n)
+	if err != nil {
+		slog.Warn("history: agent transcript read failed", "error", err)
+		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgHistoryReadFailed))
+		return
 	}
 
 	if len(entries) == 0 {
@@ -15746,10 +15803,10 @@ func (e *Engine) stopInteractiveSessionSilently(sessionKey string) bool {
 // stopInteractiveSessionWithOptions stops the turn on sessionKey. Messages queued
 // behind it are reported with queuedReason when it is non-nil, with the default
 // reason when notifyQueued is set, and dropped silently otherwise.
-func (e *Engine) stopInteractiveSessionWithOptions(sessionKey string, notifyQueued bool, queuedReason error) bool {
+func (e *Engine) stopInteractiveSessionWithOptions(sessionKey string, notifyQueued bool, queuedReason error, expected ...*interactiveState) bool {
 	e.interactiveMu.Lock()
 	state, ok := e.interactiveStates[sessionKey]
-	if !ok || state == nil {
+	if !ok || state == nil || (len(expected) > 0 && state != expected[0]) {
 		e.interactiveMu.Unlock()
 		return false
 	}
@@ -18221,7 +18278,32 @@ func (e *Engine) handleCardNavWithPlatform(source Platform, action, sessionKey, 
 		return e.handleModelCardAction(args, sessionKey)
 	}
 
+	var projectScope bool
+	if cmd == "/list" || cmd == "/switch" || cmd == "/history" || cmd == "/current" {
+		agent, _ := e.sessionContextForKey(sessionKey)
+		projectScope = e.mayReusePrivateSession(source, agent, sessionKey, userID)
+	}
 	if prefix == "act" {
+		if cmd == "/switch" && projectScope && args != "" {
+			agent, sessions := e.sessionContextForKey(sessionKey)
+			options, err := e.listCommandSessions(agent, sessions, sessionKey, true)
+			if err != nil {
+				return e.simpleCard("/switch", "red", e.i18n.Tf(MsgError, err))
+			}
+			matched := e.matchSession(options, sessions, args)
+			if matched == nil {
+				return e.simpleCard("/switch", "red", e.i18n.Tf(MsgSwitchNoMatch, args))
+			}
+			if !strings.HasPrefix(matched.ID, localSessionPrefix) {
+				if _, owned := sessions.OwnedAgentSessionIDs(sessionKey)[matched.ID]; !owned {
+					if failure := e.switchToBorrowedSession(agent, sessions, sessionKey, *matched); failure != "" {
+						return e.simpleCard("/switch", "red", failure)
+					}
+					return e.renderListCardSafe(sessionKey, 1, true)
+				}
+			}
+			args = sessionPickerQuery(sessions, matched.ID)
+		}
 		e.executeCardAction(cmd, args, sessionKey)
 	}
 
@@ -18248,7 +18330,7 @@ func (e *Engine) handleCardNavWithPlatform(source Platform, action, sessionKey, 
 				page = n
 			}
 		}
-		return e.renderListCardSafe(sessionKey, page)
+		return e.renderListCardSafe(sessionKey, page, projectScope)
 	case "/dir":
 		if strings.HasPrefix(args, "browse") {
 			page, path := parseDirBrowseArgs(strings.TrimPrefix(args, "browse"))
@@ -18262,9 +18344,9 @@ func (e *Engine) handleCardNavWithPlatform(source Platform, action, sessionKey, 
 		}
 		return e.renderDirCardSafe(sessionKey, page)
 	case "/current":
-		return e.renderCurrentCard(sessionKey, userID)
+		return e.renderCurrentCard(sessionKey, userID, projectScope)
 	case "/history":
-		return e.renderHistoryCard(sessionKey)
+		return e.renderHistoryCard(sessionKey, projectScope)
 	case "/provider":
 		return e.renderProviderCard()
 	case "/provider/add", "/provider/add-other", "/provider/add-cancel":
@@ -18296,7 +18378,7 @@ func (e *Engine) handleCardNavWithPlatform(source Platform, action, sessionKey, 
 	case "/new":
 		return e.renderCurrentCard(sessionKey, userID)
 	case "/switch":
-		return e.renderListCardSafe(sessionKey, 1)
+		return e.renderListCardSafe(sessionKey, 1, projectScope)
 	case "/delete-mode":
 		if strings.HasPrefix(args, "cancel") {
 			return e.renderListCardSafe(sessionKey, 1)
@@ -19417,9 +19499,9 @@ func (e *Engine) renderModeCard() *Card {
 	return cb.Build()
 }
 
-func (e *Engine) renderListCard(sessionKey string, page int) (*Card, error) {
+func (e *Engine) renderListCard(sessionKey string, page int, projectScope ...bool) (*Card, error) {
 	agent, sessions := e.sessionContextForKey(sessionKey)
-	agentSessions, err := e.listCommandSessions(agent, sessions, sessionKey)
+	agentSessions, err := e.listCommandSessions(agent, sessions, sessionKey, projectScope...)
 	if err != nil {
 		return nil, fmt.Errorf(e.i18n.T(MsgListError), err)
 	}
@@ -19619,9 +19701,9 @@ func (e *Engine) currentSessionDisplayName(agent Agent, sessions *SessionManager
 	return displayName
 }
 
-func (e *Engine) renderCurrentCard(sessionKey, userID string) *Card {
+func (e *Engine) renderCurrentCard(sessionKey, userID string, privateReuse ...bool) *Card {
 	agent, sessions := e.sessionContextForKey(sessionKey)
-	if !e.activeSessionOwned(sessions, sessionKey) {
+	if !e.activeSessionAccessible(agent, sessions, sessionKey, len(privateReuse) > 0 && privateReuse[0]) {
 		return e.simpleCard(e.i18n.T(MsgCardTitleCurrentSession), "red", e.i18n.T(MsgSessionOwnershipUnknown))
 	}
 	s := sessions.GetOrCreateActive(sessionKey)
@@ -19630,7 +19712,7 @@ func (e *Engine) renderCurrentCard(sessionKey, userID string) *Card {
 		agentID = e.i18n.T(MsgSessionNotStarted)
 	}
 	displayName := e.currentSessionDisplayName(agent, sessions, agentID)
-	content := fmt.Sprintf(e.i18n.T(MsgCurrentSession), displayName, agentID, len(s.History))
+	content := fmt.Sprintf(e.i18n.T(MsgCurrentSession), displayName, agentID, s.HistoryLen())
 	return e.addRecoveryButtons(NewCard().
 		Title(e.i18n.T(MsgCardTitleCurrentSession), "turquoise").
 		Markdown(content), userID).
@@ -19638,24 +19720,16 @@ func (e *Engine) renderCurrentCard(sessionKey, userID string) *Card {
 		Build()
 }
 
-func (e *Engine) renderHistoryCard(sessionKey string) *Card {
+func (e *Engine) renderHistoryCard(sessionKey string, privateReuse ...bool) *Card {
 	agent, sessions := e.sessionContextForKey(sessionKey)
-	if !e.activeSessionOwned(sessions, sessionKey) {
+	if !e.activeSessionAccessible(agent, sessions, sessionKey, len(privateReuse) > 0 && privateReuse[0]) {
 		return e.simpleCard(e.i18n.T(MsgCardTitleCurrentSession), "red", e.i18n.T(MsgSessionOwnershipUnknown))
 	}
 	s := sessions.GetOrCreateActive(sessionKey)
-	entries := s.GetHistory(10)
-
-	agentSID := s.GetAgentSessionID()
-	if len(entries) == 0 && agentSID != "" {
-		if hp, ok := agent.(HistoryProvider); ok {
-			agentEntries, err := hp.GetSessionHistory(e.ctx, agentSID, 10)
-			if err != nil {
-				slog.Warn("history: agent transcript read failed", "session_id", agentSID, "error", err)
-				return e.simpleCard(e.i18n.T(MsgCardTitleHistory), "turquoise", e.i18n.T(MsgHistoryReadFailed))
-			}
-			entries = agentEntries
-		}
+	entries, err := e.sessionHistory(agent, sessions, s, 10)
+	if err != nil {
+		slog.Warn("history: agent transcript read failed", "error", err)
+		return e.simpleCard(e.i18n.T(MsgCardTitleHistory), "turquoise", e.i18n.T(MsgHistoryReadFailed))
 	}
 
 	if len(entries) == 0 {
@@ -21855,12 +21929,20 @@ func (e *Engine) cmdDelete(p Platform, msg *Message, args []string) {
 		return
 	}
 
-	agentSessions, err := agent.ListSessions(e.ctx)
+	laneKey := e.messageLaneKey(msg)
+	projectScope := e.mayReusePrivateSession(p, agent, laneKey, msg.UserID)
+	var agentSessions []AgentSessionInfo
+	if projectScope {
+		agentSessions, err = e.listCommandSessions(agent, sessions, laneKey, true)
+	} else {
+		agentSessions, err = agent.ListSessions(e.ctx)
+		agentSessions = e.applySessionFilter(agentSessions, sessions, laneKey)
+	}
 	if err != nil {
 		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgError, err))
 		return
 	}
-	agentSessions = e.applySessionFilter(agentSessions, sessions, e.messageLaneKey(msg))
+	owned := sessions.OwnedAgentSessionIDs(laneKey)
 
 	prefix := strings.TrimSpace(args[0])
 	if isExplicitDeleteBatchArg(prefix) {
@@ -21868,6 +21950,14 @@ func (e *Engine) cmdDelete(p Platform, msg *Message, args []string) {
 		if err != nil {
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgDeleteUsage))
 			return
+		}
+		if projectScope {
+			for _, index := range indices {
+				if _, allowed := owned[agentSessions[index-1].ID]; !allowed {
+					e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSessionOwnershipUnknown))
+					return
+				}
+			}
 		}
 		e.cmdDeleteBatch(p, msg, deleter, agentSessions, indices, sessions)
 		return
@@ -21890,6 +21980,12 @@ func (e *Engine) cmdDelete(p Platform, msg *Message, args []string) {
 		return
 	}
 
+	if projectScope {
+		if _, allowed := owned[matched.ID]; !allowed {
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgSessionOwnershipUnknown))
+			return
+		}
+	}
 	e.deleteSingleSession(p, msg, deleter, matched, sessions)
 }
 

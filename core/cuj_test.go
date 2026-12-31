@@ -4070,3 +4070,210 @@ func TestCUJ_BG2_ShowAndReturnToIdleConversation(t *testing.T) {
 	send("/history")
 	waitForSentContaining(t, p, "release notes", time.Second)
 }
+
+type cujPrivateSessionPlatform struct{ stubPlatformEngine }
+
+func (*cujPrivateSessionPlatform) IsDirectSession(key string) bool {
+	return strings.HasPrefix(key, "test:private:")
+}
+
+type cujPrivateSessionAgent struct {
+	stubAgent
+	mu          sync.Mutex
+	history     []HistoryEntry
+	startedWith []string
+	startError  error
+	running     chan struct{}
+	cancelled   chan struct{}
+}
+
+func (*cujPrivateSessionAgent) SupportsPrivateSessionReuse() bool { return true }
+func (*cujPrivateSessionAgent) GetWorkDir() string                { return "/workspace/akx" }
+
+func (*cujPrivateSessionAgent) ListSessions(context.Context) ([]AgentSessionInfo, error) {
+	return []AgentSessionInfo{
+		{ID: "original", Summary: "Existing AKX topic", MessageCount: 1, WorkDir: "/workspace/akx"},
+		{ID: "local", Summary: "Local AKX conversation", MessageCount: 1, WorkDir: "/workspace/akx"},
+		{ID: "elsewhere", Summary: "Other work directory", MessageCount: 1, WorkDir: "/workspace/other"},
+	}, nil
+}
+
+func (*cujPrivateSessionAgent) DeleteSession(context.Context, string) error {
+	return errors.New("private chat unexpectedly attempted to delete an unowned session")
+}
+
+func (a *cujPrivateSessionAgent) GetSessionHistory(_ context.Context, _ string, _ int) ([]HistoryEntry, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]HistoryEntry(nil), a.history...), nil
+}
+
+func (a *cujPrivateSessionAgent) StartSession(_ context.Context, id string) (AgentSession, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.startedWith = append(a.startedWith, id)
+	if a.startError != nil {
+		return nil, a.startError
+	}
+	session := newCUJAgentSession()
+	session.id = id
+	session.reply = "Original conversation continued"
+	return &cujPrivateSession{cujAgentSession: session, agent: a}, nil
+}
+
+type cujPrivateSession struct {
+	*cujAgentSession
+	agent *cujPrivateSessionAgent
+}
+
+func (s *cujPrivateSession) Send(prompt, replyTo string, images []ImageAttachment, files []FileAttachment) error {
+	s.agent.mu.Lock()
+	s.agent.history = append(s.agent.history, HistoryEntry{Role: "user", Content: prompt})
+	s.agent.mu.Unlock()
+	if strings.Contains(prompt, "hold the original turn") && s.agent.running != nil {
+		close(s.agent.running)
+		return nil
+	}
+	return s.cujAgentSession.Send(prompt, replyTo, images, files)
+}
+
+func (s *cujPrivateSession) CancelTurn() error {
+	if s.agent.cancelled != nil {
+		close(s.agent.cancelled)
+	}
+	s.events <- Event{Type: EventResult, Done: true}
+	return nil
+}
+
+func TestCUJ_B20_AdminPrivateListAndContinueOriginalSession(t *testing.T) {
+	p := &cujPrivateSessionPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}}
+	a := &cujPrivateSessionAgent{history: []HistoryEntry{{Role: "assistant", Content: "Original topic history"}}}
+	e := NewEngine("test", a, []Platform{p}, t.TempDir()+"/sessions.json", LangEnglish)
+	e.SetAdminFrom("admin")
+	registerCUJEngineCleanup(t, e)
+
+	const direct = "test:private:admin"
+	const topic = "test:group:owner"
+	const otherDirect = "test:private:member"
+	source := e.sessions.SwitchToAgentSession(topic, "original", a.Name(), "Existing AKX topic")
+	source.AddHistory("user", "Stale local history")
+	run := func(key, user, command string) string {
+		t.Helper()
+		p.clearSent()
+		e.ReceiveMessage(p, &Message{SessionKey: key, UserID: user, Content: command, ReplyCtx: key})
+		deadline := time.Now().Add(3 * time.Second)
+		for len(p.getSent()) == 0 && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		return strings.Join(p.getSent(), "\n")
+	}
+	assertContains := func(got, want string) {
+		t.Helper()
+		if !strings.Contains(got, want) {
+			t.Fatalf("reply %q does not contain %q", got, want)
+		}
+	}
+	list := run(direct, "admin", "/list")
+	assertContains(list, "Existing AKX topic")
+	assertContains(list, "Local AKX conversation")
+	if strings.Contains(list, "Other work directory") {
+		t.Fatalf("private list contains a different working directory: %q", list)
+	}
+	if got := run(otherDirect, "member", "/list"); strings.Contains(got, "AKX") {
+		t.Fatalf("ordinary private chat can see unowned sessions: %q", got)
+	}
+	if got := run(topic, "admin", "/list"); strings.Contains(got, "Local AKX conversation") {
+		t.Fatalf("group admin can see a local session: %q", got)
+	}
+	generation, locked := source.TryLock()
+	if !locked {
+		t.Fatal("failed to mark original turn as busy")
+	}
+	busyReply := run(direct, "admin", "/switch 1")
+	source.Unlock(generation)
+	assertContains(busyReply, e.i18n.T(MsgSharedSessionBusy))
+	assertContains(run(direct, "admin", "/switch 1"), "Existing AKX topic")
+	assertContains(e.handleCardNavWithPlatform(p, "nav:/list", direct, "admin").RenderText(), "Local AKX conversation")
+	cardSwitch := "act:/switch " + sessionPickerQuery(e.sessions, "local")
+	assertContains(e.handleCardNavWithPlatform(p, cardSwitch, direct, "admin").RenderText(), "Local AKX conversation")
+	assertContains(run(direct, "admin", "/current"), "local")
+	assertContains(run(direct, "admin", "/switch 1"), "Existing AKX topic")
+	assertContains(run(direct, "admin", "/history 10"), "Original topic history")
+	a.mu.Lock()
+	a.startError = ErrAgentSessionBusy
+	a.mu.Unlock()
+	assertContains(run(direct, "admin", "Competing local writer"), e.i18n.T(MsgSharedSessionBusy))
+	a.mu.Lock()
+	a.startError = nil
+	a.mu.Unlock()
+	assertContains(run(direct, "admin", "/delete 1"), e.i18n.T(MsgSessionOwnershipUnknown))
+	assertContains(run(direct, "admin", "Follow-up from private chat"), "Original conversation continued")
+	assertContains(run(topic, "owner", "/history 10"), "Follow-up from private chat")
+	assertContains(run(topic, "owner", "/list"), "Existing AKX topic")
+
+	a.mu.Lock()
+	startedWith := append([]string(nil), a.startedWith...)
+	a.mu.Unlock()
+	if len(startedWith) != 2 || startedWith[0] != "original" || startedWith[1] != "original" {
+		t.Fatalf("private follow-up should resume original transcript, starts: %v", startedWith)
+	}
+	e.SetAdminFrom("someone-else")
+	assertContains(run(direct, "admin", "/history 10"), e.i18n.T(MsgSessionOwnershipUnknown))
+}
+
+func TestCUJ_B21_AdminPrivateTakeoverInterruptsOnlyOnExplicitRequest(t *testing.T) {
+	p := &cujPrivateSessionPlatform{stubPlatformEngine: stubPlatformEngine{n: "test", sentNotify: make(chan string, 32)}}
+	a := &cujPrivateSessionAgent{running: make(chan struct{}), cancelled: make(chan struct{})}
+	e := NewEngine("test", a, []Platform{p}, t.TempDir()+"/sessions.json", LangEnglish)
+	e.SetAdminFrom("admin")
+	registerCUJEngineCleanup(t, e)
+
+	const direct = "test:private:admin"
+	const topic = "test:group:owner"
+	e.sessions.SwitchToAgentSession(topic, "original", a.Name(), "Existing AKX topic")
+	send := func(key, user, content string) {
+		e.ReceiveMessage(p, &Message{SessionKey: key, UserID: user, Content: content, ReplyCtx: key})
+	}
+	waitForReply := func(phrase string) {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case reply := <-p.sentNotify:
+				if strings.Contains(reply, phrase) {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("did not receive %q, replies: %q", phrase, p.getSent())
+			}
+		}
+	}
+
+	send(topic, "owner", "hold the original turn")
+	select {
+	case <-a.running:
+	case <-time.After(5 * time.Second):
+		t.Fatal("original session did not start")
+	}
+	send(direct, "admin", "/switch 1")
+	waitForReply(e.i18n.T(MsgSharedSessionBusy))
+	send(topic, "admin", "/switch --takeover original")
+	waitForReply(e.i18n.T(MsgSessionTakeoverUsage))
+	select {
+	case <-a.cancelled:
+		t.Fatal("ordinary switch or a group request interrupted the original turn")
+	default:
+	}
+
+	send(direct, "admin", "/switch --takeover 1")
+	waitForReply("Existing AKX topic")
+	select {
+	case <-a.cancelled:
+	default:
+		t.Fatal("the takeover completed before the original turn was interrupted")
+	}
+	send(direct, "admin", "continue after takeover")
+	waitForReply("Original conversation continued")
+	send(topic, "owner", "/history 10")
+	waitForReply("continue after takeover")
+}

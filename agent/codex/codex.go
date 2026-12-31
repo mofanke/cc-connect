@@ -688,6 +688,14 @@ func (a *Agent) startSession(ctx context.Context, sessionID, modelOverride strin
 	return newCodexSession(ctx, cliBin, cliExtraArgs, workDir, model, reasoningEffort, mode, sessionID, baseURL, extraEnv, provName, systemPrompt, appendPrompt, goalContinuationOptions{Enabled: goalAutoContinue, Prompt: goalPrompt, Limit: goalLimit})
 }
 
+// SupportsPrivateSessionReuse reports whether this backend can resume a saved
+// conversation through the app-server thread API.
+func (a *Agent) SupportsPrivateSessionReuse() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.backend == "app_server"
+}
+
 func (a *Agent) ListSessions(_ context.Context) ([]core.AgentSessionInfo, error) {
 	a.mu.RLock()
 	codexHome := a.codexHome

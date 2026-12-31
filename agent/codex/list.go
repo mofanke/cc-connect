@@ -339,6 +339,7 @@ func parseCodexSessionFileDetail(path, filterCwd string, customPrefixes []string
 		Summary:      summary,
 		MessageCount: msgCount,
 		ModifiedAt:   stat.ModTime(),
+		WorkDir:      sessionCwd,
 	}, firstPrompt
 }
 

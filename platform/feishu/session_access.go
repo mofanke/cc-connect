@@ -34,3 +34,13 @@ func sessionKeyInChat(key, platform, chatID string) bool {
 	parts := strings.SplitN(key, ":", 3)
 	return len(parts) >= 2 && parts[0] == platform && parts[1] == chatID
 }
+
+// IsDirectSession uses the chat type from an authenticated message event.
+func (p *Platform) IsDirectSession(key string) bool {
+	parts := strings.SplitN(key, ":", 3)
+	if len(parts) != 3 || p.SessionIsShared(key) || parts[0] != p.Name() {
+		return false
+	}
+	_, direct := p.directChats.Load(parts[1])
+	return direct
+}
