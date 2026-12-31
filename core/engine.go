@@ -11941,7 +11941,7 @@ func (e *Engine) cmdSwitch(p Platform, msg *Message, args []string) {
 				e.reply(p, msg.ReplyCtx, failure)
 				return
 			}
-			e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgSwitchSuccess, matched.Summary, matched.ID, matched.MessageCount)+"\n\n"+e.privateSessionText(agent, sessions, laneKey, matched.ID, 5, false))
+			e.replyPrivateSessionSwitch(p, msg, agent, sessions, *matched, matched.ID)
 			return
 		}
 	}
@@ -11965,9 +11965,10 @@ func (e *Engine) cmdSwitch(p Platform, msg *Message, args []string) {
 		e.cleanupInteractiveStateAfterSwitch(interactiveKey)
 		message := e.i18n.Tf(MsgSwitchSuccess, matched.Summary, localID, matched.MessageCount)
 		if projectScope {
-			message += "\n\n" + e.privateSessionText(agent, sessions, laneKey, matched.ID, 5, false)
+			e.replyPrivateSessionSwitch(p, msg, agent, sessions, *matched, localID)
+		} else {
+			e.reply(p, msg.ReplyCtx, message)
 		}
-		e.reply(p, msg.ReplyCtx, message)
 		return
 	}
 
@@ -12006,9 +12007,10 @@ func (e *Engine) cmdSwitch(p Platform, msg *Message, args []string) {
 	}
 	message := e.i18n.Tf(MsgSwitchSuccess, displayName, shortID, matched.MessageCount)
 	if projectScope {
-		message += "\n\n" + e.privateSessionText(agent, sessions, laneKey, matched.ID, 5, false)
+		e.replyPrivateSessionSwitch(p, msg, agent, sessions, *matched, shortID)
+	} else {
+		e.reply(p, msg.ReplyCtx, message)
 	}
-	e.reply(p, msg.ReplyCtx, message)
 }
 
 // matchSession resolves a user query to an agent session. Priority:
@@ -17973,7 +17975,7 @@ func (e *Engine) renderCardForPlatformWorkspace(p Platform, card *Card, workspac
 	if card == nil {
 		return nil
 	}
-	out := &Card{QuestionRequesterID: card.QuestionRequesterID}
+	out := &Card{QuestionRequesterID: card.QuestionRequesterID, PaginateMarkdown: card.PaginateMarkdown}
 	if card.Header != nil {
 		h := *card.Header
 		out.Header = &h

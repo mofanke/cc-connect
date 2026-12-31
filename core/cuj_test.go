@@ -4305,7 +4305,7 @@ func (*cujPrivatePreviewAgent) PrivateSessionHistory(_ context.Context, _ string
 	if activity {
 		return []HistoryEntry{{Role: "tool", Content: "activity detail"}}, nil
 	}
-	return []HistoryEntry{{Role: "assistant", Content: "original answer"}}, nil
+	return []HistoryEntry{{Role: "assistant", Content: "original answer " + strings.Repeat("长", 900) + "full history tail"}}, nil
 }
 
 func TestCUJ_B22_PrivateSessionPreviewAndWriterConfirmation(t *testing.T) {
@@ -4325,7 +4325,7 @@ func TestCUJ_B22_PrivateSessionPreviewAndWriterConfirmation(t *testing.T) {
 	}
 	ref := sessionPickerQuery(e.sessions, "local")
 	preview := callback("nav:/switch p "+ref, "admin")
-	if !strings.Contains(preview, "original answer") || strings.Contains(preview, "activity detail") || a.stops != 0 {
+	if !strings.Contains(preview, "original answer") || strings.Contains(preview, "activity detail") || strings.Contains(preview, "full history tail") || a.stops != 0 {
 		t.Fatalf("unexpected preview %q", preview)
 	}
 	if activity := callback("nav:/switch a "+ref, "admin"); !strings.Contains(activity, "activity detail") {
@@ -4344,7 +4344,11 @@ func TestCUJ_B22_PrivateSessionPreviewAndWriterConfirmation(t *testing.T) {
 		t.Fatal("non-administrator stopped the external writer")
 	}
 	callback("act:/switch s "+ref, "admin")
-	if result := callback(action+"new-writer", "admin"); !strings.Contains(result, "original answer") || a.stops != 1 {
+	if result := callback(action+"new-writer", "admin"); !strings.Contains(result, "full history tail") || a.stops != 1 {
 		t.Fatalf("switch did not follow writer release and display history: %q", result)
+	}
+	details := e.handleCardNavWithPlatform(p, "nav:/switch h "+ref, key, "admin")
+	if details == nil || !details.PaginateMarkdown || !strings.Contains(details.RenderText(), "full history tail") {
+		t.Fatal("expanded history must retain the full message and allow pagination")
 	}
 }

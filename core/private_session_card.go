@@ -18,7 +18,7 @@ type privateSessionWriterControl interface {
 	StopPrivateSessionWriter(context.Context, string, string) error
 }
 
-func (e *Engine) privateSessionText(agent Agent, sessions *SessionManager, key, id string, limit int, activity bool) string {
+func (e *Engine) privateSessionText(agent Agent, sessions *SessionManager, key, id string, limit, excerpt int, activity bool) string {
 	var entries []HistoryEntry
 	var err error
 	switch localID, local := strings.CutPrefix(id, localSessionPrefix); {
@@ -52,7 +52,7 @@ func (e *Engine) privateSessionText(agent Agent, sessions *SessionManager, key, 
 		case "tool":
 			icon = "🛠"
 		}
-		fmt.Fprintf(&out, "%s  %s\n%s\n\n", icon, entry.Timestamp.Format("15:04"), truncateHistoryEntry(entry.Content, 600))
+		fmt.Fprintf(&out, "%s  %s\n%s\n\n", icon, entry.Timestamp.Format("15:04"), truncateHistoryEntry(entry.Content, excerpt))
 	}
 	return out.String()
 }
@@ -71,16 +71,16 @@ func (e *Engine) privateSessionCard(agent Agent, sessions *SessionManager, key s
 
 	card := NewCard().Title(truncateHistoryEntry(name, 60), "turquoise")
 	if action == "h" {
-		return card.Markdown(e.privateSessionText(agent, sessions, key, entry.ID, 20, false)).
+		return card.PaginatedMarkdown(e.privateSessionText(agent, sessions, key, entry.ID, 20, 0, false)).
 			Buttons(DefaultBtn(e.i18n.T(MsgCardBack), previewAction+ref)).Build()
 	}
 	if action == "p" || action == "a" {
 		if action == "a" {
-			return card.Markdown(e.privateSessionText(agent, sessions, key, entry.ID, 15, true)).
+			return card.PaginatedMarkdown(e.privateSessionText(agent, sessions, key, entry.ID, 15, 0, true)).
 				Buttons(DefaultBtn(e.i18n.T(MsgCardBack), previewAction+ref)).Build()
 		}
 		return card.Note(entry.ModifiedAt.Format("01-02 15:04")).
-			Markdown(e.privateSessionText(agent, sessions, key, entry.ID, 5, false)).
+			Markdown(e.privateSessionText(agent, sessions, key, entry.ID, 5, 240, false)).
 			Buttons(PrimaryBtn(e.i18n.T(MsgPrivateSessionSelect), "act:/switch s "+ref),
 				DefaultBtn(e.i18n.T(MsgPrivateSessionActivity), "nav:/switch a "+ref), back).Build()
 	}
@@ -147,8 +147,31 @@ func (e *Engine) privateSessionCard(agent Agent, sessions *SessionManager, key s
 			return errCard(failure)
 		}
 	}
+	return e.privateSessionResultCard(card, agent, sessions, key, entry)
+}
+
+func (e *Engine) privateSessionResultCard(card *CardBuilder, agent Agent, sessions *SessionManager, key string, entry AgentSessionInfo) *Card {
+	ref := sessionPickerQuery(sessions, entry.ID)
 	return card.Note(e.i18n.T(MsgPrivateSessionSelected)).
-		Markdown(e.privateSessionText(agent, sessions, key, entry.ID, 5, false)).
+		PaginatedMarkdown(e.privateSessionText(agent, sessions, key, entry.ID, 5, 0, false)).
 		Buttons(DefaultBtn(e.i18n.T(MsgPrivateSessionMore), "nav:/switch h "+ref),
-			DefaultBtn(e.i18n.T(MsgPrivateSessionActivity), "nav:/switch a "+ref), back).Build()
+			DefaultBtn(e.i18n.T(MsgPrivateSessionActivity), "nav:/switch a "+ref),
+			DefaultBtn(e.i18n.T(MsgCardBack), "nav:/list")).Build()
+}
+
+func (e *Engine) replyPrivateSessionSwitch(p Platform, msg *Message, agent Agent, sessions *SessionManager, entry AgentSessionInfo, displayedID string) {
+	key := e.messageLaneKey(msg)
+	if supportsCards(p) {
+		name := sessions.GetSessionName(entry.ID)
+		if name == "" {
+			name = entry.Summary
+		}
+		if name == "" {
+			name = e.i18n.T(MsgListEmptySummary)
+		}
+		e.replyWithCard(p, msg.ReplyCtx, e.privateSessionResultCard(NewCard().Title(truncateHistoryEntry(name, 60), "turquoise"), agent, sessions, key, entry))
+		return
+	}
+	e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgSwitchSuccess, entry.Summary, displayedID, entry.MessageCount)+"\n\n"+
+		e.privateSessionText(agent, sessions, key, entry.ID, 5, 600, false))
 }
