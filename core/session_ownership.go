@@ -40,7 +40,9 @@ func (sm *SessionManager) OwnedAgentSessionIDs(userKey string) map[string]struct
 				continue
 			}
 			s.mu.Lock()
-			record(s.AgentSessionID, key)
+			if s.BorrowedAgentWorkDir == "" {
+				record(s.AgentSessionID, key)
+			}
 			for _, id := range s.PastAgentSessionIDs {
 				record(id, key)
 			}

@@ -612,6 +612,7 @@ type AgentSessionInfo struct {
 	MessageCount int
 	ModifiedAt   time.Time
 	GitBranch    string
+	WorkDir      string `json:"-"` // saved working directory, when reported by the backend
 }
 
 // sentAtForPrompt returns the send time shown in the sender header: SentAtMs

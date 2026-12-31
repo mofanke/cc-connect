@@ -53,6 +53,9 @@ func (e *Engine) refreshLaneIdleClose(key string, state *interactiveState) {
 // while arming the timer, so we check that lock separately at expiry.
 func (e *Engine) idleTimeoutLocked(state *interactiveState) time.Duration {
 	timeout := time.Duration(e.agentSessionIdleTimeoutNanos.Load())
+	if state.sharedWriter {
+		timeout = 500 * time.Millisecond
+	}
 	if timeout == unsetAgentSessionIdleTimeout {
 		if !state.backgroundState() || state.busySession == nil {
 			return 0

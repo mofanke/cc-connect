@@ -80,3 +80,22 @@ func TestCardAction_PrivateRolesStillUseOwnControls(t *testing.T) {
 		}
 	}
 }
+
+func TestIsDirectSession_RequiresVerifiedPrivateChat(t *testing.T) {
+	p := &Platform{platformName: "feishu"}
+	p.directChats.Store("oc_private", struct{}{})
+	for _, tt := range []struct {
+		key  string
+		want bool
+	}{
+		{"feishu:oc_private:ou_admin", true},
+		{"feishu:oc_group:ou_admin", false},
+		{"feishu:oc_private:root:om_original", false},
+		{"another:oc_private:ou_admin", false},
+		{"feishu:oc_private", false},
+	} {
+		if got := p.IsDirectSession(tt.key); got != tt.want {
+			t.Errorf("IsDirectSession(%q) = %v, want %v", tt.key, got, tt.want)
+		}
+	}
+}

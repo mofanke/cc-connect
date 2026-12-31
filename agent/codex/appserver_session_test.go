@@ -471,6 +471,32 @@ func checkResumeOptions(t *testing.T, workDir, wantCwd string) {
 	}
 }
 
+func TestAppServerSession_ResumeReportsActiveWriter(t *testing.T) {
+	stdin := &lockedWriteCloser{}
+	session := &appServerSession{
+		ctx: context.Background(), stdin: stdin,
+		pending: make(map[int64]chan rpcResponseEnvelope),
+	}
+	done := make(chan error, 1)
+	go func() { done <- session.ensureThread("original-thread") }()
+	var request struct{ ID int64 }
+	if err := json.Unmarshal([]byte(waitForWrittenJSONLine(t, stdin)), &request); err != nil {
+		t.Fatal(err)
+	}
+	session.handleResponse(rpcResponseEnvelope{
+		ID:    request.ID,
+		Error: &rpcError{Code: -32600, Message: "thread original-thread already has an active writer"},
+	})
+	select {
+	case err := <-done:
+		if !errors.Is(err, core.ErrAgentSessionBusy) {
+			t.Fatalf("expected active-writer error, got %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for thread resume")
+	}
+}
+
 func TestAppServerSession_SendSteersActiveTurn(t *testing.T) {
 	s, stdin := newSendTestSession(t, "turn-1", "buffered answer")
 	request, err := sendAndRespond(t, s, stdin, "focus on the requested fix", map[string]any{"turnId": "turn-1"})

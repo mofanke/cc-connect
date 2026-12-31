@@ -170,3 +170,27 @@ func TestOwnedAgentSessionIDs_ConcurrentUpdates(t *testing.T) {
 		t.Fatalf("unrelated ownership changed: %v", got)
 	}
 }
+
+func TestPrivateSessionReuse_PreservesOriginalOwnerAcrossReload(t *testing.T) {
+	path := t.TempDir() + "/sessions.json"
+	store := NewSessionManager(path)
+	store.SwitchToAgentSession("topic", "original", "agent", "Original session")
+	store.switchToAgentSession("private", "original", "agent", "Original session", "/workspace/akx")
+	store.Close()
+
+	reloaded := NewSessionManager(path)
+	if _, ok := reloaded.OwnedAgentSessionIDs("topic")["original"]; !ok {
+		t.Fatal("original topic lost ownership")
+	}
+	if _, ok := reloaded.OwnedAgentSessionIDs("private")["original"]; ok {
+		t.Fatal("borrowed session became an ownership claim")
+	}
+	private := reloaded.GetOrCreateActive("private")
+	if private.borrowedWorkDir() != "/workspace/akx" {
+		t.Fatal("private binding was not restored with its working directory")
+	}
+	private.SetAgentSessionID("", "")
+	if _, ok := reloaded.OwnedAgentSessionIDs("private")["original"]; ok {
+		t.Fatal("resetting the borrowed session granted historical ownership")
+	}
+}

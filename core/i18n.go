@@ -213,6 +213,8 @@ const (
 	MsgAgentTurnReleaseReset       MsgKey = "agent_turn_release_reset"
 	MsgNoExecution                 MsgKey = "no_execution"
 	MsgPreviousProcessing          MsgKey = "previous_processing"
+	MsgSharedSessionBusy           MsgKey = "shared_session_busy"
+	MsgSessionTakeoverUsage        MsgKey = "session_takeover_usage"
 	MsgQueueFull                   MsgKey = "queue_full"
 	MsgMessageQueued               MsgKey = "message_queued"
 	MsgAgentIdleTimeout            MsgKey = "agent_idle_timeout"
@@ -1161,6 +1163,20 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "⏳ 上一個請求仍在處理中。使用 `/ps <訊息>` 可向正在執行的任務追加補充資訊。",
 		LangJapanese:           "⏳ 前のリクエストを処理中です。`/ps <メッセージ>` で実行中のタスクに補足情報を送れます。",
 		LangSpanish:            "⏳ La solicitud anterior aún se está procesando. Use `/ps <mensaje>` para enviar un P.S. a la tarea en curso.",
+	},
+	MsgSharedSessionBusy: {
+		LangEnglish:            "This conversation is still open elsewhere. Stop the active session there, then try again.",
+		LangChinese:            "这个会话仍被原入口占用。请在原入口停止当前会话后重试。",
+		LangTraditionalChinese: "這個會話仍被原入口佔用。請在原入口停止目前的會話後重試。",
+		LangJapanese:           "このセッションは別の場所で開いています。元の場所でセッションを停止してから再試行してください。",
+		LangSpanish:            "Esta conversación sigue abierta en otro lugar. Detén allí la sesión activa y vuelve a intentarlo.",
+	},
+	MsgSessionTakeoverUsage: {
+		LangEnglish:            "In an administrator's private chat, use /switch --takeover <session> to interrupt a managed conversation and continue it here.",
+		LangChinese:            "请在管理员私聊使用 /switch --takeover <会话>，中断由机器人管理的原任务并在这里接续。",
+		LangTraditionalChinese: "請在管理員私聊使用 /switch --takeover <會話>，中斷由機器人管理的原任務並在這裡接續。",
+		LangJapanese:           "管理者の個人チャットで /switch --takeover <セッション> を使うと、ボットが管理する元のタスクを中断してここで続行できます。",
+		LangSpanish:            "En un chat privado de administrador, usa /switch --takeover <sesión> para interrumpir una conversación gestionada y continuarla aquí.",
 	},
 	MsgMessageQueued: {
 		LangEnglish:            "📬 Message received — will process after the current task finishes.",

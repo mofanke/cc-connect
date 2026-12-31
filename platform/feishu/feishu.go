@@ -147,6 +147,7 @@ type replyContext struct {
 }
 
 type Platform struct {
+	directChats                sync.Map // chat IDs verified by Feishu message events
 	strictInbound              bool
 	strictEngine               *core.Engine // bound by Engine before Start; immutable while running
 	welcomeCtx                 context.Context
@@ -2446,6 +2447,9 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 
 	// Pre-compute sessionKey so the @bot filter below can consult the active
 	// thread set; sessionKey is also used downstream for dispatch.
+	if chatID != "" && chatType == "p2p" {
+		p.directChats.Store(chatID, struct{}{})
+	}
 	sessionKey := p.makeSessionKey(msg, chatID, userID)
 	botOpenID := p.getBotOpenID()
 	filterActive := botOpenID != "" || p.IsGroupFilterDegraded()

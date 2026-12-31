@@ -40,6 +40,8 @@ type Session struct {
 	Implicit       bool   `json:"implicit,omitempty"`
 	AgentSessionID string `json:"agent_session_id"`
 	AgentType      string `json:"agent_type,omitempty"`
+	// BorrowedAgentWorkDir limits a private administrator binding to the directory it was selected from.
+	BorrowedAgentWorkDir string `json:"borrowed_agent_work_dir,omitempty"`
 	// AgentCwd is the working directory the agent reported for this session.
 	// Resume validation uses it to locate the session's transcript, since the
 	// agent process may run in a different directory than the configured
@@ -279,6 +281,13 @@ func (s *Session) SeedHistoryIfEmpty(entries []HistoryEntry) bool {
 // so it remains visible in KnownAgentSessionIDs after the ID is replaced or cleared.
 // Must be called with s.mu held.
 func (s *Session) recordPastAgentSessionID() {
+	if s.BorrowedAgentWorkDir != "" {
+		s.BorrowedAgentWorkDir = ""
+		s.AgentCwd = ""
+		s.Name = ""
+		s.History = nil
+		return
+	}
 	if s.AgentSessionID == "" || s.AgentSessionID == ContinueSession {
 		return
 	}
@@ -1047,6 +1056,10 @@ func (sm *SessionManager) lockAgentSessionResult(agentSID string, retryUncertain
 // previous session's AgentSessionID is preserved in KnownAgentSessionIDs.
 // It returns nil if deletion won a race with a stale session list.
 func (sm *SessionManager) SwitchToAgentSession(userKey, agentSID, agentName, summary string) *Session {
+	return sm.switchToAgentSession(userKey, agentSID, agentName, summary, "")
+}
+
+func (sm *SessionManager) switchToAgentSession(userKey, agentSID, agentName, summary, borrowedCwd string) *Session {
 	if !sm.lockAgentSessionActivation(agentSID) {
 		return nil
 	}
@@ -1058,9 +1071,9 @@ func (sm *SessionManager) SwitchToAgentSession(userKey, agentSID, agentName, sum
 			continue
 		}
 		s.mu.Lock()
-		aid := s.AgentSessionID
+		matches := s.AgentSessionID == agentSID && s.BorrowedAgentWorkDir == borrowedCwd
 		s.mu.Unlock()
-		if aid == agentSID {
+		if matches {
 			sm.activeSession[userKey] = s.ID
 			s.MarkExplicitlyActivated()
 			sm.saveLocked()
@@ -1070,6 +1083,7 @@ func (sm *SessionManager) SwitchToAgentSession(userKey, agentSID, agentName, sum
 
 	s := sm.createLocked(userKey, summary)
 	s.setAgentInfo(agentSID, agentName, summary)
+	s.BorrowedAgentWorkDir = borrowedCwd
 	s.MarkExplicitlyActivated()
 	sm.saveLocked()
 	return s
@@ -1287,7 +1301,7 @@ func (sm *SessionManager) KnownAgentSessionIDs() map[string]struct{} {
 	ids := make(map[string]struct{})
 	for _, s := range sm.sessions {
 		s.mu.Lock()
-		if s.AgentSessionID != "" {
+		if s.AgentSessionID != "" && s.BorrowedAgentWorkDir == "" {
 			ids[s.AgentSessionID] = struct{}{}
 		}
 		for _, past := range s.PastAgentSessionIDs {
@@ -1311,7 +1325,7 @@ func (sm *SessionManager) HiddenAgentSessionIDs() map[string]struct{} {
 		if s.HiddenFromList {
 			target = ids
 		}
-		if s.AgentSessionID != "" {
+		if s.AgentSessionID != "" && s.BorrowedAgentWorkDir == "" {
 			target[s.AgentSessionID] = struct{}{}
 		}
 		for _, past := range s.PastAgentSessionIDs {
@@ -1348,7 +1362,7 @@ func (sm *SessionManager) AgentSessionOwners() map[string]string {
 				continue
 			}
 			s.mu.Lock()
-			if s.AgentSessionID != "" {
+			if s.AgentSessionID != "" && s.BorrowedAgentWorkDir == "" {
 				owners[s.AgentSessionID] = userKey
 			}
 			for _, past := range s.PastAgentSessionIDs {
@@ -1582,6 +1596,7 @@ func (sm *SessionManager) saveLocked() {
 			Implicit:                      s.Implicit,
 			AgentSessionID:                agentSID,
 			AgentType:                     s.AgentType,
+			BorrowedAgentWorkDir:          s.BorrowedAgentWorkDir,
 			AgentCwd:                      s.AgentCwd,
 			Model:                         s.Model,
 			ReasoningEffort:               s.ReasoningEffort,

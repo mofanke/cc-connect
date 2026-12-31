@@ -465,10 +465,13 @@ func (s *appServerSession) ensureThread(resumeID string) error {
 
 		var resp threadResumeResponse
 		if err := s.request("thread/resume", params, &resp); err != nil {
+			if strings.Contains(err.Error(), "already has an active writer") {
+				return fmt.Errorf("%w: %w", core.ErrAgentSessionBusy, err)
+			}
 			return err
 		}
-		if resp.Thread.ID == "" {
-			return fmt.Errorf("codex app-server resume returned empty thread id")
+		if resp.Thread.ID != resumeID {
+			return fmt.Errorf("codex app-server resumed unexpected thread %q", resp.Thread.ID)
 		}
 		if err := s.validatePermissionProfile(resp.ActivePermissionProfile); err != nil {
 			return err
